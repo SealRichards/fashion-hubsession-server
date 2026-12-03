@@ -1,0 +1,371 @@
+// routes/paymentsRoute.js
+const express = require("express");
+const crypto = require("crypto");
+const router = express.Router();
+const Order = require("../models/orderModel");
+const User = require("../models/userModel");
+const Activity = require("../models/activityModel");
+const Notification = require("../models/notificationsModel");
+const authMiddleware = require("../middlewares/authMiddleware");
+const emailServices = require("../utils/emailServices");
+
+const PAYSTACK_BASE_URL = "https://api.paystack.co";
+
+const isPaystackConfigured = () => {
+  const key = process.env.PAYSTACK_SECRET_KEY;
+  return Boolean(key && key.trim() !== "" && !key.includes("your_paystack"));
+};
+
+const buildWhatsAppOrderUrl = (order) => {
+  const whatsappNumber = (
+    process.env.WHATSAPP_NUMBER || "2348021175935"
+  ).replace(/[^\d]/g, "");
+  const shortId = order._id.toString().slice(-8).toUpperCase();
+  const itemsText = (order.products || [])
+    .map(
+      (item, idx) =>
+        `${idx + 1}. ${item.productName} x${item.quantity}${
+          item.color ? ` (${item.color})` : ""
+        }${item.size ? ` [Size: ${item.size}]` : ""} - ${order.currency || "NGN"} ${Number(
+          item.price * item.quantity
+        ).toLocaleString()}`
+    )
+    .join("\n");
+
+  const message = [
+    `Hello Fashion Hubsession! I would like to complete my order #${shortId}:`,
+    itemsText,
+    `Total: ${order.currency || "NGN"} ${Number(order.amount || 0).toLocaleString()}`,
+    order.address
+      ? `Delivery: ${order.address}, ${order.city || ""} ${order.state || ""}, ${order.country || ""}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  return `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(message)}`;
+};
+
+const initializePaystackTransaction = async ({
+  email,
+  amount,
+  currency = "NGN",
+  reference,
+  callbackUrl,
+  metadata = {},
+}) => {
+  if (!isPaystackConfigured()) {
+    return {
+      provider: "paystack",
+      status: "PENDING_CONFIGURATION",
+      reference,
+      accessCode: null,
+      authorizationUrl: null,
+      amount,
+      currency,
+      message:
+        "Paystack secret key is not configured yet. Order recorded as pending.",
+    };
+  }
+
+  const response = await fetch(`${PAYSTACK_BASE_URL}/transaction/initialize`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      email,
+      amount: Math.round(Number(amount) * 100), // Paystack expects kobo / lowest denomination
+      currency: (currency || "NGN").toUpperCase(),
+      reference,
+      callback_url:
+        callbackUrl ||
+        `${process.env.FRONTEND_URL || "http://localhost:3000"}/checkout/verify`,
+      metadata,
+    }),
+  });
+
+  const payload = await response.json();
+  if (!response.ok || !payload.status) {
+    throw new Error(
+      payload.message || "Failed to initialize Paystack transaction"
+    );
+  }
+
+  return {
+    provider: "paystack",
+    status: "INITIALIZED",
+    reference: payload.data.reference,
+    accessCode: payload.data.access_code,
+    authorizationUrl: payload.data.authorization_url,
+    amount,
+    currency: (currency || "NGN").toUpperCase(),
+  };
+};
+
+const verifyPaystackTransaction = async (reference) => {
+  if (!isPaystackConfigured()) {
+    throw new Error("Paystack secret key is not configured");
+  }
+
+  const response = await fetch(
+    `${PAYSTACK_BASE_URL}/transaction/verify/${encodeURIComponent(reference)}`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
+      },
+    }
+  );
+
+  const payload = await response.json();
+  if (!response.ok || !payload.status) {
+    throw new Error(
+      payload.message || "Failed to verify Paystack transaction"
+    );
+  }
+
+  return payload.data;
+};
+
+const markOrderAsPaid = async ({
+  order,
+  transactionId,
+  paidAmount,
+  reference,
+  req,
+}) => {
+  if (order.paymentStatus === "completed") {
+    return order;
+  }
+
+  order.paymentStatus = "completed";
+  order.status = "Payment Confirmed";
+  order.paidAmount = paidAmount !== undefined ? paidAmount : order.amount;
+  order.transaction_id = transactionId || order.transaction_id;
+  order.paystackReference = reference || order.paystackReference;
+  order.updated = new Date();
+  await order.save();
+
+  await new Activity({
+    user: order.user,
+    action: "PAYMENT_COMPLETED",
+    details: `Payment confirmed for Order #${order._id
+      .toString()
+      .slice(-8)
+      .toUpperCase()}`,
+    ipAddress: req?.ip || "",
+  }).save();
+
+  const notification = new Notification({
+    user: order.user,
+    title: "Payment Confirmed",
+    description: `Your payment for Order #${order._id
+      .toString()
+      .slice(-8)
+      .toUpperCase()} is confirmed. Your pieces are being prepared!`,
+    type: "payment",
+    onClick: `/orders/${order._id}`,
+  });
+  await notification.save();
+  if (req?.io) {
+    req.io.to(order.user.toString()).emit("new-notification", notification);
+  }
+
+  const admins = await User.find({ role: "admin" }).select("_id");
+  for (const admin of admins) {
+    const adminNotif = new Notification({
+      user: admin._id,
+      title: "Order Payment Confirmed",
+      description: `Paystack payment confirmed for Order #${order._id
+        .toString()
+        .slice(-8)
+        .toUpperCase()}`,
+      type: "payment",
+      onClick: "/admin/orders",
+    });
+    await adminNotif.save();
+    if (req?.io) {
+      req.io.to(admin._id.toString()).emit("new-notification", adminNotif);
+    }
+  }
+
+  await emailServices.sendPaymentConfirmation(order.email, order);
+  return order;
+};
+
+// Public: Get Payment Gateway Configuration (Safe Public Info)
+router.get("/config", (req, res) => {
+  res.json({
+    success: true,
+    data: {
+      provider: "paystack",
+      publicKey: process.env.PAYSTACK_PUBLIC_KEY || "",
+      currency: "NGN",
+      whatsappNumber: process.env.WHATSAPP_NUMBER || "2348021175935",
+      isConfigured: isPaystackConfigured(),
+    },
+  });
+});
+
+// Protected: Initialize Paystack Transaction for an Existing Order
+router.post("/paystack/initialize", authMiddleware, async (req, res) => {
+  try {
+    const { orderId, callbackUrl } = req.body;
+    const order = await Order.findById(orderId);
+
+    if (!order) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Order not found" });
+    }
+
+    if (
+      order.user.toString() !== req.user.userId &&
+      req.user.role !== "admin"
+    ) {
+      return res.status(403).json({ success: false, message: "Access denied" });
+    }
+
+    const reference =
+      order.paystackReference || order.transactionRef || `fh_${Date.now()}`;
+
+    const paymentSession = await initializePaystackTransaction({
+      email: order.email,
+      amount: order.amount,
+      currency: order.currency || "NGN",
+      reference,
+      callbackUrl,
+      metadata: {
+        orderId: order._id.toString(),
+        userId: order.user.toString(),
+      },
+    });
+
+    order.paystackReference = paymentSession.reference;
+    order.paystackAccessCode = paymentSession.accessCode || "";
+    order.paystackAuthorizationUrl = paymentSession.authorizationUrl || "";
+    await order.save();
+
+    res.json({
+      success: true,
+      data: paymentSession,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Protected: Verify Paystack Payment by Reference
+router.get("/paystack/verify/:reference", authMiddleware, async (req, res) => {
+  try {
+    const { reference } = req.params;
+    const order = await Order.findOne({
+      $or: [{ paystackReference: reference }, { transactionRef: reference }],
+    });
+
+    if (!order) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Order not found for reference" });
+    }
+
+    if (
+      order.user.toString() !== req.user.userId &&
+      req.user.role !== "admin"
+    ) {
+      return res.status(403).json({ success: false, message: "Access denied" });
+    }
+
+    const txData = await verifyPaystackTransaction(reference);
+    if (txData.status !== "success") {
+      return res.status(400).json({
+        success: false,
+        message: `Payment not successful (status: ${txData.status})`,
+      });
+    }
+
+    const expectedKobo = Math.round(Number(order.amount) * 100);
+    if (Number(txData.amount) < expectedKobo) {
+      return res.status(400).json({
+        success: false,
+        message: "Verified payment amount is less than order total",
+      });
+    }
+
+    const updatedOrder = await markOrderAsPaid({
+      order,
+      transactionId: txData.id,
+      paidAmount: Number(txData.amount) / 100,
+      reference,
+      req,
+    });
+
+    res.json({
+      success: true,
+      message: "Payment verified successfully",
+      data: updatedOrder,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Public: Paystack Webhook Endpoint (HMAC-SHA512 Verified)
+router.post("/webhook", async (req, res) => {
+  try {
+    if (!isPaystackConfigured()) {
+      return res.status(200).json({
+        success: true,
+        message: "Paystack webhook endpoint ready (awaiting PAYSTACK_SECRET_KEY)",
+      });
+    }
+
+    const signature = req.headers["x-paystack-signature"];
+    const payloadString = req.rawBody
+      ? req.rawBody.toString("utf8")
+      : JSON.stringify(req.body);
+
+    const expectedSignature = crypto
+      .createHmac("sha512", process.env.PAYSTACK_SECRET_KEY)
+      .update(payloadString)
+      .digest("hex");
+
+    if (!signature || signature !== expectedSignature) {
+      return res
+        .status(401)
+        .json({ success: false, message: "Invalid Paystack signature" });
+    }
+
+    const event = req.body;
+    if (event?.event === "charge.success" && event?.data?.reference) {
+      const ref = event.data.reference;
+      const order = await Order.findOne({
+        $or: [{ paystackReference: ref }, { transactionRef: ref }],
+      });
+
+      if (order) {
+        await markOrderAsPaid({
+          order,
+          transactionId: event.data.id,
+          paidAmount: Number(event.data.amount || 0) / 100,
+          reference: ref,
+          req,
+        });
+      }
+    }
+
+    res.status(200).json({ success: true, message: "Webhook processed" });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+module.exports = {
+  router,
+  isPaystackConfigured,
+  initializePaystackTransaction,
+  verifyPaystackTransaction,
+  buildWhatsAppOrderUrl,
+};

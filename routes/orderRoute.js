@@ -1,0 +1,401 @@
+// routes/orderRoute.js
+const express = require("express");
+const router = express.Router();
+const mongoose = require("mongoose");
+const Order = require("../models/orderModel");
+const Product = require("../models/productModel");
+const DeliveryFee = require("../models/deliveryFeeModel");
+const Discount = require("../models/discountModel");
+const Activity = require("../models/activityModel");
+const Notification = require("../models/notificationsModel");
+const User = require("../models/userModel");
+const authMiddleware = require("../middlewares/authMiddleware");
+const adminMiddleware = require("../middlewares/adminMiddleware");
+const emailServices = require("../utils/emailServices");
+const {
+  initializePaystackTransaction,
+  buildWhatsAppOrderUrl,
+} = require("./paymentsRoute");
+
+// User: Create Order (Paystack Online Checkout or WhatsApp Order)
+router.post("/create-order", authMiddleware, async (req, res) => {
+  const {
+    products: itemsFromClient,
+    customerName,
+    phone,
+    whatsappNumber,
+    address,
+    city,
+    state,
+    country,
+    postalCode,
+    email,
+    additionalInfo,
+    discountCode,
+    currency,
+    paymentMethod,
+    orderChannel,
+    callbackUrl,
+  } = req.body;
+  const userId = req.user.userId;
+
+  if (!Array.isArray(itemsFromClient) || itemsFromClient.length === 0) {
+    return res
+      .status(400)
+      .json({ success: false, message: "No order items provided" });
+  }
+
+  const session = await mongoose.startSession();
+  session.startTransaction();
+
+  try {
+    const enrichedProducts = [];
+    let itemsSubtotal = 0;
+    let requiresShipping = false;
+
+    for (const item of itemsFromClient) {
+      const productDoc = await Product.findById(item._id).session(session);
+      if (!productDoc) {
+        throw new Error(`Product ${item._id} not found`);
+      }
+
+      const qty = Number(item.quantity || 1);
+      if (productDoc.quantity < qty) {
+        throw new Error(`Insufficient stock for ${productDoc.productName}`);
+      }
+
+      if (productDoc.shipping !== false) {
+        requiresShipping = true;
+      }
+
+      productDoc.quantity -= qty;
+      productDoc.sold += qty;
+      await productDoc.save({ session });
+
+      const unitPrice = productDoc.price;
+      itemsSubtotal += unitPrice * qty;
+
+      enrichedProducts.push({
+        _id: productDoc._id,
+        productName: productDoc.productName,
+        productType: productDoc.productType,
+        material: productDoc.material || "",
+        price: unitPrice,
+        quantity: qty,
+        size: item.size || "",
+        color: item.color || "",
+        attachments: productDoc.attachments,
+      });
+    }
+
+    // Calculate shipping delivery fee by country & state
+    let deliveryFee = 0;
+    const resolvedCountry = country || "Nigeria";
+    if (requiresShipping && resolvedCountry) {
+      const deliveryFeeRecord = await DeliveryFee.findOne({
+        country: resolvedCountry.trim().toLowerCase(),
+      });
+      const deliveryFeeObj = deliveryFeeRecord?.states.find(
+        (s) => s.state === state?.trim().toLowerCase()
+      );
+      deliveryFee = deliveryFeeObj ? deliveryFeeObj.fee : 0;
+    }
+
+    // Apply optional discount code
+    let discountAmount = 0;
+    let appliedDiscountCode = "";
+    if (discountCode) {
+      const discount = await Discount.findOne({
+        discountCode: discountCode.trim().toUpperCase(),
+        isActive: true,
+        expiryDate: { $gt: new Date() },
+      });
+      if (discount) {
+        discountAmount = Number(
+          ((itemsSubtotal * discount.discountPercentage) / 100).toFixed(2)
+        );
+        appliedDiscountCode = discount.discountCode;
+      }
+    }
+
+    const totalAmount = Math.max(
+      0,
+      Number((itemsSubtotal - discountAmount + deliveryFee).toFixed(2))
+    );
+    const txRef = `fh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const resolvedPaymentMethod = paymentMethod || "paystack";
+    const resolvedChannel =
+      orderChannel ||
+      (resolvedPaymentMethod === "whatsapp" ? "whatsapp" : "online");
+    const resolvedCurrency = (currency || "NGN").toUpperCase();
+
+    let resolvedEmail = email || req.body.email;
+    let resolvedName = customerName || "";
+    if (!resolvedEmail || !resolvedName) {
+      const orderUser = await User.findById(userId).select(
+        "email firstName lastName"
+      );
+      if (!resolvedEmail && orderUser) {
+        resolvedEmail = orderUser.email;
+      }
+      if (!resolvedName && orderUser) {
+        resolvedName = `${orderUser.firstName} ${orderUser.lastName}`.trim();
+      }
+    }
+
+    const newOrder = new Order({
+      products: enrichedProducts,
+      orderChannel: resolvedChannel,
+      subtotal: itemsSubtotal,
+      deliveryFee,
+      discountCode: appliedDiscountCode,
+      discountAmount,
+      amount: totalAmount,
+      currency: resolvedCurrency,
+      customerName: resolvedName,
+      phone: phone || "",
+      whatsappNumber: whatsappNumber || phone || "",
+      address: address || "",
+      city: city || "",
+      state: state || "",
+      country: resolvedCountry,
+      postalCode: postalCode || "",
+      additionalInfo: additionalInfo || "",
+      user: userId,
+      email: resolvedEmail,
+      transactionRef: txRef,
+      paystackReference: resolvedPaymentMethod === "paystack" ? txRef : "",
+      paymentMethod: resolvedPaymentMethod,
+      paymentStatus: "pending",
+    });
+
+    await newOrder.save({ session });
+
+    await new Activity({
+      user: userId,
+      action: "ORDER_CREATED",
+      details: `Placed a new ${resolvedChannel} order: #${newOrder._id
+        .toString()
+        .slice(-8)
+        .toUpperCase()}`,
+      ipAddress: req.ip,
+    }).save({ session });
+
+    await session.commitTransaction();
+    session.endSession();
+
+    let paymentResponse;
+    const whatsappOrderUrl = buildWhatsAppOrderUrl(newOrder);
+
+    if (resolvedPaymentMethod === "whatsapp") {
+      paymentResponse = {
+        provider: "whatsapp",
+        status: "WHATSAPP_REDIRECT",
+        whatsappOrderUrl,
+        amount: totalAmount,
+        currency: resolvedCurrency,
+      };
+    } else {
+      paymentResponse = await initializePaystackTransaction({
+        email: newOrder.email,
+        amount: totalAmount,
+        currency: resolvedCurrency,
+        reference: txRef,
+        callbackUrl,
+        metadata: {
+          orderId: newOrder._id.toString(),
+          userId: userId.toString(),
+        },
+      });
+
+      newOrder.paystackAccessCode = paymentResponse.accessCode || "";
+      newOrder.paystackAuthorizationUrl =
+        paymentResponse.authorizationUrl || "";
+      await newOrder.save();
+    }
+
+    // Notify Customer
+    const customerNotification = new Notification({
+      user: userId,
+      title: "Order Placed Successfully",
+      description: `Your order #${newOrder._id
+        .toString()
+        .slice(-8)
+        .toUpperCase()} has been received.`,
+      type: "order",
+      onClick: `/orders/${newOrder._id}`,
+    });
+    await customerNotification.save();
+    if (req.io) {
+      req.io
+        .to(userId.toString())
+        .emit("new-notification", customerNotification);
+    }
+
+    // Notify All Admins
+    const admins = await User.find({ role: "admin" });
+    for (const admin of admins) {
+      const adminNotification = new Notification({
+        user: admin._id,
+        title: "New Order Alert!",
+        description: `A new ${resolvedChannel} order of ${resolvedCurrency} ${totalAmount.toLocaleString()} was placed by ${newOrder.email}`,
+        type: "order",
+        onClick: "/admin/orders",
+      });
+      await adminNotification.save();
+      if (req.io) {
+        req.io
+          .to(admin._id.toString())
+          .emit("new-notification", adminNotification);
+      }
+    }
+
+    await emailServices.sendOrderConfirmation(newOrder.email, newOrder);
+    await emailServices.sendAdminOrderNotification(newOrder);
+
+    res.status(201).json({
+      success: true,
+      message: "Order created successfully",
+      data: {
+        order: newOrder,
+        payment: paymentResponse,
+        whatsappOrderUrl,
+      },
+    });
+  } catch (error) {
+    await session.abortTransaction();
+    session.endSession();
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// User: Get My Orders
+router.get("/get-user-orders", authMiddleware, async (req, res) => {
+  try {
+    const userOrders = await Order.find({ user: req.user.userId })
+      .populate("user", "firstName lastName email")
+      .sort({ createdAt: -1 });
+
+    res.json({ success: true, data: userOrders });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// User: Get Single Order by ID (Owner or Admin)
+router.get("/get-order/:id", authMiddleware, async (req, res) => {
+  try {
+    const order = await Order.findById(req.params.id).populate(
+      "user",
+      "firstName lastName email phoneNumber"
+    );
+
+    if (!order) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Order not found" });
+    }
+
+    if (
+      order.user._id.toString() !== req.user.userId &&
+      req.user.role !== "admin"
+    ) {
+      return res.status(403).json({ success: false, message: "Access denied" });
+    }
+
+    res.json({ success: true, data: order });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Public: Get Available Order Statuses
+router.get("/status", (req, res) => {
+  res.json({
+    success: true,
+    data: [
+      "Processing",
+      "Payment Confirmed",
+      "Handcrafting",
+      "On the way",
+      "Delivered",
+      "Cancelled",
+    ],
+  });
+});
+
+// Admin: Get All Orders
+router.get(
+  "/admin/all-orders",
+  authMiddleware,
+  adminMiddleware,
+  async (req, res) => {
+    try {
+      const orders = await Order.find()
+        .populate("user", "firstName lastName email phoneNumber")
+        .sort({ createdAt: -1 });
+
+      res.json({ success: true, data: orders });
+    } catch (error) {
+      res.status(500).json({ success: false, message: error.message });
+    }
+  }
+);
+
+// Admin: Update Order Status
+router.put(
+  "/admin/update-order-status/:id",
+  authMiddleware,
+  adminMiddleware,
+  async (req, res) => {
+    try {
+      const { status, paymentStatus, trackingNumber } = req.body;
+      const order = await Order.findById(req.params.id);
+
+      if (!order) {
+        return res
+          .status(404)
+          .json({ success: false, message: "Order not found" });
+      }
+
+      if (status) order.status = status;
+      if (paymentStatus) order.paymentStatus = paymentStatus;
+      if (trackingNumber !== undefined) order.trackingNumber = trackingNumber;
+      order.updated = new Date();
+
+      await order.save();
+
+      const notification = new Notification({
+        user: order.user,
+        title: "Order Status Updated",
+        description: `Order #${order._id
+          .toString()
+          .slice(-8)
+          .toUpperCase()} is now "${order.status}".`,
+        type: "order",
+        onClick: `/orders/${order._id}`,
+      });
+      await notification.save();
+      if (req.io) {
+        req.io.to(order.user.toString()).emit("new-notification", notification);
+      }
+
+      await emailServices.sendOrderStatusUpdate(
+        order.email,
+        order.status,
+        order._id,
+        order.trackingNumber
+      );
+
+      res.json({
+        success: true,
+        message: "Order updated successfully",
+        data: order,
+      });
+    } catch (error) {
+      res.status(500).json({ success: false, message: error.message });
+    }
+  }
+);
+
+module.exports = router;
