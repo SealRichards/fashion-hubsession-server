@@ -9,6 +9,7 @@
   "scripts": {
     "start": "nodemon server.js",
     "seed:store": "node scripts/seedStore.js",
+    "seed:admin": "node scripts/seedAdmin.js",
     "lint": "eslint .",
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",

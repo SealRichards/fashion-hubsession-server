@@ -92,6 +92,9 @@ const emailServices = {
   },
 
   sendOTP: async (email, otp) => {
+    if (!process.env.RESEND_API_KEY || process.env.NODE_ENV !== "production") {
+      console.log(`[AUTH OTP] User: ${email} | OTP: ${otp}`);
+    }
     const html = `
       <h2 style="color: ${SECONDARY_COLOR};">Verify Your Email</h2>
       <p>Use the verification code below to complete your registration. This code is valid for 10 minutes.</p>
@@ -104,6 +107,9 @@ const emailServices = {
   },
 
   sendAdminOTP: async (email, otp) => {
+    if (!process.env.RESEND_API_KEY || process.env.NODE_ENV !== "production") {
+      console.log(`[ADMIN AUTH OTP] Admin: ${email} | OTP: ${otp}`);
+    }
     const html = `
       <h2 style="color: ${SECONDARY_COLOR};">Admin Authentication Code</h2>
       <p>An admin sign-in attempt was initiated for your <strong>${BRAND_NAME} Admin</strong> account. Enter the OTP below within 5 minutes:</p>
@@ -116,6 +122,9 @@ const emailServices = {
   },
 
   sendPasswordReset: async (email, token) => {
+    if (!process.env.RESEND_API_KEY || process.env.NODE_ENV !== "production") {
+      console.log(`[PASSWORD RESET] User: ${email} | Token: ${token}`);
+    }
     const resetLink = `${FRONTEND_URL}/reset-password/${token}`;
     const html = `
       <h2 style="color: ${SECONDARY_COLOR};">Password Reset Request</h2>
