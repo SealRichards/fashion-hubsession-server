@@ -56,14 +56,22 @@ module.exports = (upload) => {
 
       let avatarData = { public_id: "default", url: "" };
       if (avatar) {
-        const avatarUploadResponse = await uploadBufferToCloudinary(
-          avatar.buffer,
-          "fashion-hubsession/user-avatars"
-        );
-        avatarData = {
-          public_id: avatarUploadResponse.public_id,
-          url: avatarUploadResponse.secure_url,
-        };
+        if (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY) {
+          const avatarUploadResponse = await uploadBufferToCloudinary(
+            avatar.buffer,
+            "fashion-hubsession/user-avatars"
+          );
+          avatarData = {
+            public_id: avatarUploadResponse.public_id,
+            url: avatarUploadResponse.secure_url,
+          };
+        } else {
+          const mime = avatar.mimetype || "image/jpeg";
+          avatarData = {
+            public_id: "local-base64",
+            url: `data:${mime};base64,${avatar.buffer.toString("base64")}`,
+          };
+        }
       }
 
       const otp = generateOTP();

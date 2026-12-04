@@ -46,6 +46,15 @@ const runSeedAdmin = async () => {
   await mongoose.connect(process.env.MONGO_URL);
   const admin = await upsertAdmin();
   console.log(`Seeded admin user: ${admin.email} (role: ${admin.role})`);
+
+  const e2eAdmin = await upsertAdmin({
+    email: process.env.E2E_ADMIN_SEED_EMAIL || "advancetechhub@gmail.com",
+    password: process.env.E2E_ADMIN_SEED_PASSWORD || "SecurePassword123!",
+    firstName: "AdvanceTech",
+    lastName: "Admin",
+  });
+  console.log(`Seeded E2E admin user: ${e2eAdmin.email} (role: ${e2eAdmin.role})`);
+
   await mongoose.disconnect();
 };
 

@@ -44,21 +44,29 @@ module.exports = (upload) => {
         if (address !== undefined) user.address = address;
 
         if (req.file) {
-          const uploadResult = await new Promise((resolve, reject) => {
-            cloudinary.uploader
-              .upload_stream(
-                { folder: "fashion-hubsession/user-avatars" },
-                (error, result) => {
-                  if (error) reject(error);
-                  else resolve(result);
-                }
-              )
-              .end(req.file.buffer);
-          });
-          user.avatar = {
-            public_id: uploadResult.public_id,
-            url: uploadResult.secure_url,
-          };
+          if (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY) {
+            const uploadResult = await new Promise((resolve, reject) => {
+              cloudinary.uploader
+                .upload_stream(
+                  { folder: "fashion-hubsession/user-avatars" },
+                  (error, result) => {
+                    if (error) reject(error);
+                    else resolve(result);
+                  }
+                )
+                .end(req.file.buffer);
+            });
+            user.avatar = {
+              public_id: uploadResult.public_id,
+              url: uploadResult.secure_url,
+            };
+          } else {
+            const mime = req.file.mimetype || "image/jpeg";
+            user.avatar = {
+              public_id: "local-base64",
+              url: `data:${mime};base64,${req.file.buffer.toString("base64")}`,
+            };
+          }
         }
 
         await user.save();

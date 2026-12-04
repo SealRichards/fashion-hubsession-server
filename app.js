@@ -43,6 +43,8 @@ const createApp = (io = null) => {
   const activityRoute = require("./routes/activityRoute");
   const inquiriesRoute = require("./routes/inquiriesRoute");
   const faqsRoute = require("./routes/faqsRoute");
+  const giftCardsRoute = require("./routes/giftCardsRoute");
+  const blogsRoute = require("./routes/blogsRoute")(upload);
 
   app.get("/", (req, res) => {
     res.json({
@@ -65,6 +67,8 @@ const createApp = (io = null) => {
   app.use("/api/activity", activityRoute);
   app.use("/api/inquiries", inquiriesRoute);
   app.use("/api/faqs", faqsRoute);
+  app.use("/api/gift-cards", giftCardsRoute);
+  app.use("/api/blogs", blogsRoute);
 
   return app;
 };
