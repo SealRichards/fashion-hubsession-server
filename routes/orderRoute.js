@@ -282,6 +282,70 @@ router.get("/get-user-orders", authMiddleware, async (req, res) => {
   }
 });
 
+// Public: Track Order by Order ID (full ObjectId, 8-char short ID, or transactionRef)
+router.get("/track/:id", async (req, res) => {
+  try {
+    const rawId = String(req.params.id || "").trim();
+    const cleaned = rawId.replace(/^#/, "");
+    if (!cleaned) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Order ID is required" });
+    }
+
+    let order = null;
+    if (mongoose.Types.ObjectId.isValid(cleaned) && cleaned.length === 24) {
+      order = await Order.findById(cleaned);
+    }
+
+    if (!order) {
+      order = await Order.findOne({
+        $or: [{ transactionRef: cleaned }, { paystackReference: cleaned }],
+      });
+    }
+
+    if (!order && /^[a-fA-F0-9]{6,12}$/.test(cleaned)) {
+      const recent = await Order.find().sort({ createdAt: -1 }).limit(200);
+      order = recent.find((o) =>
+        o._id.toString().toUpperCase().endsWith(cleaned.toUpperCase())
+      );
+    }
+
+    if (!order) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Order not found" });
+    }
+
+    res.json({
+      success: true,
+      data: {
+        _id: order._id,
+        shortId: `#${order._id.toString().slice(-8).toUpperCase()}`,
+        status: order.status,
+        paymentStatus: order.paymentStatus,
+        orderChannel: order.orderChannel,
+        trackingNumber: order.trackingNumber || "",
+        currency: order.currency,
+        amount: order.amount,
+        state: order.state || "",
+        country: order.country || "",
+        createdAt: order.createdAt,
+        updatedAt: order.updatedAt,
+        products: (order.products || []).map((p) => ({
+          productName: p.productName,
+          quantity: p.quantity,
+          color: p.color || "",
+          size: p.size || "",
+          attachments: p.attachments || [],
+        })),
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 // User: Get Single Order by ID (Owner or Admin)
 router.get("/get-order/:id", authMiddleware, async (req, res) => {
   try {
