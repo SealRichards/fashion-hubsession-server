@@ -20,7 +20,7 @@ const notificationsSchema = new mongoose.Schema(
     },
     type: {
       type: String,
-      enum: ["order", "payment", "newsletter", "auth", "system", "inquiry"],
+      enum: ["order", "payment", "newsletter", "auth", "system", "inquiry", "stock"],
       default: "system",
     },
     onClick: {

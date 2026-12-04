@@ -6,6 +6,7 @@ const Order = require("../models/orderModel");
 const Product = require("../models/productModel");
 const DeliveryFee = require("../models/deliveryFeeModel");
 const Discount = require("../models/discountModel");
+const GiftCard = require("../models/giftCardModel");
 const Activity = require("../models/activityModel");
 const Notification = require("../models/notificationsModel");
 const User = require("../models/userModel");
@@ -32,6 +33,7 @@ router.post("/create-order", authMiddleware, async (req, res) => {
     email,
     additionalInfo,
     discountCode,
+    giftCardCode,
     currency,
     paymentMethod,
     orderChannel,
@@ -50,6 +52,7 @@ router.post("/create-order", authMiddleware, async (req, res) => {
 
   try {
     const enrichedProducts = [];
+    const lowStockProducts = [];
     let itemsSubtotal = 0;
     let requiresShipping = false;
 
@@ -71,6 +74,13 @@ router.post("/create-order", authMiddleware, async (req, res) => {
       productDoc.quantity -= qty;
       productDoc.sold += qty;
       await productDoc.save({ session });
+      if (productDoc.quantity < 5) {
+        lowStockProducts.push({
+          _id: productDoc._id,
+          productName: productDoc.productName,
+          quantity: productDoc.quantity,
+        });
+      }
 
       const unitPrice = productDoc.price;
       itemsSubtotal += unitPrice * qty;
@@ -118,12 +128,55 @@ router.post("/create-order", authMiddleware, async (req, res) => {
       }
     }
 
-    const totalAmount = Math.max(
+    const amountBeforeGiftCard = Math.max(
       0,
       Number((itemsSubtotal - discountAmount + deliveryFee).toFixed(2))
     );
+
+    let giftCardAmount = 0;
+    let appliedGiftCardCode = "";
+    let redeemedGiftCard = null;
+
+    if (giftCardCode && String(giftCardCode).trim()) {
+      const normalizedCode = String(giftCardCode).trim().toUpperCase();
+      redeemedGiftCard = await GiftCard.findOne({
+        code: normalizedCode,
+        status: "active",
+        balance: { $gt: 0 },
+      }).session(session);
+
+      if (!redeemedGiftCard) {
+        throw new Error("Gift card is invalid, inactive, or has zero balance");
+      }
+
+      giftCardAmount = Number(
+        Math.min(redeemedGiftCard.balance, amountBeforeGiftCard).toFixed(2)
+      );
+      appliedGiftCardCode = redeemedGiftCard.code;
+      redeemedGiftCard.balance = Number(
+        Math.max(0, redeemedGiftCard.balance - giftCardAmount).toFixed(2)
+      );
+      if (redeemedGiftCard.balance <= 0) {
+        redeemedGiftCard.balance = 0;
+        redeemedGiftCard.status = "expired";
+      }
+      await redeemedGiftCard.save({ session });
+    }
+
+    const remainingPayableAmount = Math.max(
+      0,
+      Number((amountBeforeGiftCard - giftCardAmount).toFixed(2))
+    );
+    const totalAmount = remainingPayableAmount;
     const txRef = `fh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const resolvedPaymentMethod = paymentMethod || "paystack";
+    const requestedMethod = paymentMethod || "paystack";
+    const resolvedPaymentMethod =
+      giftCardAmount > 0 && remainingPayableAmount === 0
+        ? "gift_card"
+        : giftCardAmount > 0 && requestedMethod === "paystack"
+        ? "gift_card_and_paystack"
+        : requestedMethod;
+    const isFullyPaidByGiftCard = resolvedPaymentMethod === "gift_card";
     const resolvedChannel =
       orderChannel ||
       (resolvedPaymentMethod === "whatsapp" ? "whatsapp" : "online");
@@ -150,8 +203,11 @@ router.post("/create-order", authMiddleware, async (req, res) => {
       deliveryFee,
       discountCode: appliedDiscountCode,
       discountAmount,
+      giftCardCode: appliedGiftCardCode,
+      giftCardAmount,
       amount: totalAmount,
       currency: resolvedCurrency,
+      paidAmount: isFullyPaidByGiftCard ? giftCardAmount : 0,
       customerName: resolvedName,
       phone: phone || "",
       whatsappNumber: whatsappNumber || phone || "",
@@ -164,9 +220,14 @@ router.post("/create-order", authMiddleware, async (req, res) => {
       user: userId,
       email: resolvedEmail,
       transactionRef: txRef,
-      paystackReference: resolvedPaymentMethod === "paystack" ? txRef : "",
+      paystackReference:
+        resolvedPaymentMethod === "paystack" ||
+        resolvedPaymentMethod === "gift_card_and_paystack"
+          ? txRef
+          : "",
       paymentMethod: resolvedPaymentMethod,
-      paymentStatus: "pending",
+      paymentStatus: isFullyPaidByGiftCard ? "completed" : "pending",
+      status: isFullyPaidByGiftCard ? "Payment Confirmed" : "Processing",
     });
 
     await newOrder.save({ session });
@@ -187,7 +248,15 @@ router.post("/create-order", authMiddleware, async (req, res) => {
     let paymentResponse;
     const whatsappOrderUrl = buildWhatsAppOrderUrl(newOrder);
 
-    if (resolvedPaymentMethod === "whatsapp") {
+    if (isFullyPaidByGiftCard) {
+      paymentResponse = {
+        provider: "gift_card",
+        status: "COMPLETED",
+        amount: giftCardAmount,
+        currency: resolvedCurrency,
+        remainingGiftCardBalance: redeemedGiftCard?.balance ?? 0,
+      };
+    } else if (resolvedPaymentMethod === "whatsapp") {
       paymentResponse = {
         provider: "whatsapp",
         status: "WHATSAPP_REDIRECT",
@@ -247,6 +316,25 @@ router.post("/create-order", authMiddleware, async (req, res) => {
         req.io
           .to(admin._id.toString())
           .emit("new-notification", adminNotification);
+      }
+      for (const lowProd of lowStockProducts) {
+        const stockNotif = new Notification({
+          user: admin._id,
+          title:
+            lowProd.quantity === 0
+              ? "Out of Stock Alert"
+              : "Low Stock Alert (< 5 left)",
+          description:
+            lowProd.quantity === 0
+              ? `${lowProd.productName} is now out of stock (0 remaining).`
+              : `${lowProd.productName} is running low with only ${lowProd.quantity} left in stock.`,
+          type: "stock",
+          onClick: `/products/${lowProd._id}`,
+        });
+        await stockNotif.save();
+        if (req.io) {
+          req.io.to(admin._id.toString()).emit("new-notification", stockNotif);
+        }
       }
     }
 

@@ -45,6 +45,8 @@ const createApp = (io = null) => {
   const faqsRoute = require("./routes/faqsRoute");
   const giftCardsRoute = require("./routes/giftCardsRoute");
   const blogsRoute = require("./routes/blogsRoute")(upload);
+  const collectionsRoute = require("./routes/collectionsRoute");
+  const productTypesRoute = require("./routes/productTypesRoute");
 
   app.get("/", (req, res) => {
     res.json({
@@ -69,6 +71,8 @@ const createApp = (io = null) => {
   app.use("/api/faqs", faqsRoute);
   app.use("/api/gift-cards", giftCardsRoute);
   app.use("/api/blogs", blogsRoute);
+  app.use("/api/collections", collectionsRoute);
+  app.use("/api/product-types", productTypesRoute);
 
   return app;
 };

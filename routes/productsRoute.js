@@ -4,6 +4,8 @@ const router = express.Router();
 const mongoose = require("mongoose");
 const multer = require("multer");
 const Product = require("../models/productModel");
+const Notification = require("../models/notificationsModel");
+const User = require("../models/userModel");
 const authMiddleware = require("../middlewares/authMiddleware");
 const adminMiddleware = require("../middlewares/adminMiddleware");
 const cloudinary = require("../config/cloudinaryConfig");
@@ -54,6 +56,30 @@ const toSlug = (value = "") =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/(^-|-$)/g, "");
 
+const notifyAdminsLowStock = async ({ product, req }) => {
+  if (!product || Number(product.quantity) >= 5) return;
+  const admins = await User.find({ role: "admin" }).select("_id");
+  for (const admin of admins) {
+    const notif = new Notification({
+      user: admin._id,
+      title:
+        product.quantity === 0
+          ? "Out of Stock Alert"
+          : "Low Stock Alert (< 5 left)",
+      description:
+        product.quantity === 0
+          ? `${product.productName} is now out of stock (0 remaining).`
+          : `${product.productName} is running low with only ${product.quantity} left in stock.`,
+      type: "stock",
+      onClick: `/products/${product._id}`,
+    });
+    await notif.save();
+    if (req?.io) {
+      req.io.to(admin._id.toString()).emit("new-notification", notif);
+    }
+  }
+};
+
 // Admin: Create Product
 router.post(
   "/create/product",
@@ -68,6 +94,8 @@ router.post(
         sku,
         productType,
         collectionName,
+        collectionRef,
+        availabilityStatus,
         material,
         description,
         careInstructions,
@@ -119,6 +147,9 @@ router.post(
         sku: sku || "",
         productType: productType || "bags",
         collectionName: collectionName || "",
+        collectionRef: collectionRef || undefined,
+        availabilityStatus:
+          availabilityStatus === "pre_order" ? "pre_order" : "in_store",
         material: material || "",
         description,
         careInstructions: careInstructions || "",
@@ -155,6 +186,7 @@ router.post(
       });
 
       await newProduct.save();
+      await notifyAdminsLowStock({ product: newProduct, req });
 
       res.status(201).json({
         success: true,
@@ -188,6 +220,8 @@ router.put(
         sku,
         productType,
         collectionName,
+        collectionRef,
+        availabilityStatus,
         material,
         description,
         careInstructions,
@@ -236,6 +270,12 @@ router.put(
       if (productType !== undefined) updateFields.productType = productType;
       if (collectionName !== undefined)
         updateFields.collectionName = collectionName;
+      if (collectionRef !== undefined)
+        updateFields.collectionRef = collectionRef || null;
+      if (availabilityStatus !== undefined) {
+        updateFields.availabilityStatus =
+          availabilityStatus === "pre_order" ? "pre_order" : "in_store";
+      }
       if (material !== undefined) updateFields.material = material;
       if (description !== undefined) updateFields.description = description;
       if (careInstructions !== undefined)
@@ -298,6 +338,9 @@ router.put(
         updateFields,
         { new: true }
       );
+      if (quantity !== undefined) {
+        await notifyAdminsLowStock({ product: updatedProduct, req });
+      }
 
       res.json({
         success: true,

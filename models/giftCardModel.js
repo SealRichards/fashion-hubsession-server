@@ -74,7 +74,7 @@ const giftCardSchema = new mongoose.Schema(
     },
     paymentMethod: {
       type: String,
-      enum: ["paystack", "whatsapp", "manual"],
+      enum: ["paystack"],
       default: "paystack",
     },
     paymentStatus: {
@@ -85,6 +85,18 @@ const giftCardSchema = new mongoose.Schema(
     paystackReference: {
       type: String,
       default: "",
+    },
+    transactionId: {
+      type: String,
+      default: "",
+    },
+    activatedAt: {
+      type: Date,
+    },
+    recipientUser: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "users",
+      required: false,
     },
     user: {
       type: mongoose.Schema.Types.ObjectId,

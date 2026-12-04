@@ -3,6 +3,7 @@ const express = require("express");
 const crypto = require("crypto");
 const router = express.Router();
 const Order = require("../models/orderModel");
+const GiftCard = require("../models/giftCardModel");
 const User = require("../models/userModel");
 const Activity = require("../models/activityModel");
 const Notification = require("../models/notificationsModel");
@@ -55,16 +56,22 @@ const initializePaystackTransaction = async ({
   metadata = {},
 }) => {
   if (!isPaystackConfigured()) {
+    const baseCallback =
+      callbackUrl ||
+      `${process.env.FRONTEND_URL || "http://localhost:3000"}/checkout/verify`;
+    const separator = baseCallback.includes("?") ? "&" : "?";
     return {
       provider: "paystack",
-      status: "PENDING_CONFIGURATION",
+      status: "DUMMY_INITIALIZED",
       reference,
-      accessCode: null,
-      authorizationUrl: null,
+      accessCode: `dummy_access_${reference}`,
+      authorizationUrl: `${baseCallback}${separator}reference=${encodeURIComponent(
+        reference
+      )}&trxref=${encodeURIComponent(reference)}&dummy=true`,
       amount,
       currency,
       message:
-        "Paystack secret key is not configured yet. Order recorded as pending.",
+        "Using dummy Paystack credentials until live Paystack keys are configured.",
     };
   }
 
@@ -104,9 +111,15 @@ const initializePaystackTransaction = async ({
   };
 };
 
-const verifyPaystackTransaction = async (reference) => {
+const verifyPaystackTransaction = async (reference, expectedAmount = 0) => {
   if (!isPaystackConfigured()) {
-    throw new Error("Paystack secret key is not configured");
+    return {
+      status: "success",
+      id: `dummy_tx_${reference}`,
+      amount: Math.round(Number(expectedAmount || 0) * 100),
+      reference,
+      channel: "dummy_paystack",
+    };
   }
 
   const response = await fetch(
@@ -195,6 +208,74 @@ const markOrderAsPaid = async ({
   return order;
 };
 
+const markGiftCardAsPaid = async ({
+  giftCard,
+  transactionId,
+  reference,
+  req,
+}) => {
+  if (giftCard.paymentStatus === "completed" && giftCard.status === "active") {
+    return giftCard;
+  }
+
+  giftCard.paymentStatus = "completed";
+  giftCard.status = "active";
+  giftCard.balance = giftCard.amount;
+  giftCard.transactionId = transactionId ? String(transactionId) : giftCard.transactionId;
+  giftCard.paystackReference = reference || giftCard.paystackReference;
+  giftCard.activatedAt = new Date();
+  await giftCard.save();
+
+  const actorId = giftCard.user || giftCard.recipientUser;
+  if (actorId) {
+    await new Activity({
+      user: actorId,
+      action: "GIFT_CARD_ACTIVATED",
+      details: `Gift Card ${giftCard.code} (${giftCard.currency} ${Number(
+        giftCard.amount
+      ).toLocaleString()}) activated via Paystack`,
+      ipAddress: req?.ip || "",
+    }).save();
+  }
+
+  if (giftCard.recipientUser) {
+    const recipientNotif = new Notification({
+      user: giftCard.recipientUser,
+      title: "You Received a Gift Card!",
+      description: `${giftCard.senderName} sent you a ${giftCard.currency} ${Number(
+        giftCard.amount
+      ).toLocaleString()} Fashion Hubsession Gift Card (${giftCard.code}).`,
+      type: "payment",
+      onClick: "/account",
+    });
+    await recipientNotif.save();
+    if (req?.io) {
+      req.io
+        .to(giftCard.recipientUser.toString())
+        .emit("new-notification", recipientNotif);
+    }
+  }
+
+  const admins = await User.find({ role: "admin" }).select("_id");
+  for (const admin of admins) {
+    const adminNotif = new Notification({
+      user: admin._id,
+      title: "Gift Card Payment Credited",
+      description: `Paystack credited ${giftCard.currency} ${Number(
+        giftCard.amount
+      ).toLocaleString()} for Gift Card ${giftCard.code}`,
+      type: "payment",
+      onClick: "/gift-cards",
+    });
+    await adminNotif.save();
+    if (req?.io) {
+      req.io.to(admin._id.toString()).emit("new-notification", adminNotif);
+    }
+  }
+
+  return giftCard;
+};
+
 // Public: Get Payment Gateway Configuration (Safe Public Info)
 router.get("/config", (req, res) => {
   res.json({
@@ -257,7 +338,7 @@ router.post("/paystack/initialize", authMiddleware, async (req, res) => {
   }
 });
 
-// Protected: Verify Paystack Payment by Reference
+// Protected: Verify Paystack Payment by Reference (supports Order or Gift Card)
 router.get("/paystack/verify/:reference", authMiddleware, async (req, res) => {
   try {
     const { reference } = req.params;
@@ -265,48 +346,126 @@ router.get("/paystack/verify/:reference", authMiddleware, async (req, res) => {
       $or: [{ paystackReference: reference }, { transactionRef: reference }],
     });
 
-    if (!order) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Order not found for reference" });
-    }
+    if (order) {
+      if (
+        order.user.toString() !== req.user.userId &&
+        req.user.role !== "admin"
+      ) {
+        return res.status(403).json({ success: false, message: "Access denied" });
+      }
 
-    if (
-      order.user.toString() !== req.user.userId &&
-      req.user.role !== "admin"
-    ) {
-      return res.status(403).json({ success: false, message: "Access denied" });
-    }
+      const txData = await verifyPaystackTransaction(reference, order.amount);
+      if (txData.status !== "success") {
+        return res.status(400).json({
+          success: false,
+          message: `Payment not successful (status: ${txData.status})`,
+        });
+      }
 
-    const txData = await verifyPaystackTransaction(reference);
-    if (txData.status !== "success") {
-      return res.status(400).json({
-        success: false,
-        message: `Payment not successful (status: ${txData.status})`,
+      const expectedKobo = Math.round(Number(order.amount) * 100);
+      if (Number(txData.amount) < expectedKobo) {
+        return res.status(400).json({
+          success: false,
+          message: "Verified payment amount is less than order total",
+        });
+      }
+
+      const updatedOrder = await markOrderAsPaid({
+        order,
+        transactionId: txData.id,
+        paidAmount: Number(txData.amount) / 100,
+        reference,
+        req,
+      });
+
+      return res.json({
+        success: true,
+        message: "Payment verified successfully",
+        data: updatedOrder,
       });
     }
 
-    const expectedKobo = Math.round(Number(order.amount) * 100);
-    if (Number(txData.amount) < expectedKobo) {
-      return res.status(400).json({
-        success: false,
-        message: "Verified payment amount is less than order total",
+    const giftCard = await GiftCard.findOne({ paystackReference: reference });
+    if (giftCard) {
+      const txData = await verifyPaystackTransaction(reference, giftCard.amount);
+      if (txData.status !== "success") {
+        return res.status(400).json({
+          success: false,
+          message: `Payment not successful (status: ${txData.status})`,
+        });
+      }
+
+      const activatedCard = await markGiftCardAsPaid({
+        giftCard,
+        transactionId: txData.id,
+        reference,
+        req,
+      });
+
+      return res.json({
+        success: true,
+        message: "Gift card payment verified and card activated!",
+        data: activatedCard,
       });
     }
 
-    const updatedOrder = await markOrderAsPaid({
-      order,
-      transactionId: txData.id,
-      paidAmount: Number(txData.amount) / 100,
-      reference,
-      req,
-    });
+    return res
+      .status(404)
+      .json({ success: false, message: "Order or gift card not found for reference" });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
 
-    res.json({
-      success: true,
-      message: "Payment verified successfully",
-      data: updatedOrder,
-    });
+// Protected: Get Logged-in User's Transactions (Orders + Gift Card Purchases)
+router.get("/my-transactions", authMiddleware, async (req, res) => {
+  try {
+    const userDoc = await User.findById(req.user.userId).select("email");
+    const userEmail = userDoc?.email?.toLowerCase() || "";
+
+    const [orders, giftCards] = await Promise.all([
+      Order.find({ user: req.user.userId }).sort({ createdAt: -1 }),
+      GiftCard.find({
+        $or: [
+          { user: req.user.userId },
+          ...(userEmail ? [{ senderEmail: userEmail }] : []),
+        ],
+      }).sort({ createdAt: -1 }),
+    ]);
+
+    const orderTx = orders.map((o) => ({
+      _id: o._id,
+      kind: "order",
+      reference: o.paystackReference || o.transactionRef || o._id.toString(),
+      description: `Order #${o._id.toString().slice(-8).toUpperCase()}`,
+      amount: o.amount,
+      paidAmount: o.paidAmount || 0,
+      giftCardAmount: o.giftCardAmount || 0,
+      currency: o.currency || "NGN",
+      paymentMethod: o.paymentMethod,
+      paymentStatus: o.paymentStatus,
+      createdAt: o.createdAt,
+    }));
+
+    const giftCardTx = giftCards.map((g) => ({
+      _id: g._id,
+      kind: "gift_card",
+      reference: g.paystackReference || g.code,
+      description: `Gift Card ${g.code} for ${g.recipientName}`,
+      amount: g.amount,
+      paidAmount: g.paymentStatus === "completed" ? g.amount : 0,
+      giftCardAmount: 0,
+      currency: g.currency || "NGN",
+      paymentMethod: g.paymentMethod,
+      paymentStatus: g.paymentStatus,
+      createdAt: g.createdAt,
+    }));
+
+    const combined = [...orderTx, ...giftCardTx].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
+    res.json({ success: true, data: combined });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -353,6 +512,16 @@ router.post("/webhook", async (req, res) => {
           reference: ref,
           req,
         });
+      } else {
+        const giftCard = await GiftCard.findOne({ paystackReference: ref });
+        if (giftCard) {
+          await markGiftCardAsPaid({
+            giftCard,
+            transactionId: event.data.id,
+            reference: ref,
+            req,
+          });
+        }
       }
     }
 
@@ -368,4 +537,5 @@ module.exports = {
   initializePaystackTransaction,
   verifyPaystackTransaction,
   buildWhatsAppOrderUrl,
+  markGiftCardAsPaid,
 };

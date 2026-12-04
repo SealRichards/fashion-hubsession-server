@@ -9,7 +9,7 @@ const OrderSchema = new mongoose.Schema(
         productName: String,
         productType: {
           type: String,
-          enum: ["bags", "shoes", "belts", "wallets", "purses", "accessories"],
+          trim: true,
         },
         material: String,
         price: Number,
@@ -31,7 +31,14 @@ const OrderSchema = new mongoose.Schema(
     paystackAuthorizationUrl: { type: String, default: "" },
     paymentMethod: {
       type: String,
-      enum: ["paystack", "whatsapp", "bank_transfer", "manual"],
+      enum: [
+        "paystack",
+        "whatsapp",
+        "bank_transfer",
+        "manual",
+        "gift_card",
+        "gift_card_and_paystack",
+      ],
       default: "paystack",
     },
     paymentStatus: {
@@ -44,6 +51,8 @@ const OrderSchema = new mongoose.Schema(
     deliveryFee: { type: Number, default: 0 },
     discountCode: { type: String, default: "" },
     discountAmount: { type: Number, default: 0 },
+    giftCardCode: { type: String, default: "" },
+    giftCardAmount: { type: Number, default: 0 },
     amount: { type: Number, required: true },
     paidAmount: { type: Number, default: 0 },
     customerName: { type: String, default: "" },
