@@ -273,6 +273,7 @@ const markGiftCardAsPaid = async ({
     }
   }
 
+  await emailServices.sendGiftCardActivated(giftCard);
   return giftCard;
 };
 
