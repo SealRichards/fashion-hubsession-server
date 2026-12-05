@@ -196,7 +196,7 @@ const markOrderAsPaid = async ({
         .slice(-8)
         .toUpperCase()}`,
       type: "payment",
-      onClick: "/admin/orders",
+      onClick: "/orders",
     });
     await adminNotif.save();
     if (req?.io) {

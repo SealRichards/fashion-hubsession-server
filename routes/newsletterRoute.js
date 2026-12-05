@@ -72,7 +72,7 @@ router.post("/subscribe", async (req, res) => {
           title: "New Newsletter Subscriber",
           description: `${subscriber.email} joined the Fashion Hubsession VIP Circle.`,
           type: "newsletter",
-          onClick: "/newsletter-management",
+          onClick: "/newsletter",
         });
         await notif.save();
         if (req.io) {
