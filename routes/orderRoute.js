@@ -309,7 +309,7 @@ router.post("/create-order", authMiddleware, async (req, res) => {
         title: "New Order Alert!",
         description: `A new ${resolvedChannel} order of ${resolvedCurrency} ${totalAmount.toLocaleString()} was placed by ${newOrder.email}`,
         type: "order",
-        onClick: "/admin/orders",
+        onClick: "/orders",
       });
       await adminNotification.save();
       if (req.io) {
@@ -494,14 +494,14 @@ router.get(
   }
 );
 
-// Admin: Update Order Status
+// Admin: Update Order Status (including Cancel & Refund handling)
 router.put(
   "/admin/update-order-status/:id",
   authMiddleware,
   adminMiddleware,
   async (req, res) => {
     try {
-      const { status, paymentStatus, trackingNumber } = req.body;
+      const { status, paymentStatus, trackingNumber, refund, cancelReason } = req.body;
       const order = await Order.findById(req.params.id);
 
       if (!order) {
@@ -510,20 +510,107 @@ router.put(
           .json({ success: false, message: "Order not found" });
       }
 
+      const previousStatus = order.status;
+      const previousPaymentStatus = order.paymentStatus;
+
       if (status) order.status = status;
       if (paymentStatus) order.paymentStatus = paymentStatus;
       if (trackingNumber !== undefined) order.trackingNumber = trackingNumber;
-      order.updated = new Date();
 
+      const isTransitioningToCancelled =
+        previousStatus !== "Cancelled" && order.status === "Cancelled";
+
+      if (isTransitioningToCancelled) {
+        // Restore product inventory & sold counters
+        for (const item of order.products || []) {
+          if (!item._id) continue;
+          const prod = await Product.findById(item._id);
+          if (prod) {
+            const qty = Math.max(0, Number(item.quantity || 1));
+            prod.quantity = Number(prod.quantity || 0) + qty;
+            prod.sold = Math.max(0, Number(prod.sold || 0) - qty);
+            await prod.save();
+          }
+        }
+
+        // Restore any redeemed gift card balance
+        if (order.giftCardCode && Number(order.giftCardAmount || 0) > 0) {
+          const card = await GiftCard.findOne({ code: order.giftCardCode });
+          if (card) {
+            card.balance = Number(card.balance || 0) + Number(order.giftCardAmount);
+            if (card.status === "redeemed") {
+              card.status = "active";
+            }
+            await card.save();
+          }
+        }
+
+        // Handle refund transition when paid or explicitly requested
+        if (previousPaymentStatus === "completed" || refund === true) {
+          order.paymentStatus = "refunded";
+          if (
+            process.env.PAYSTACK_SECRET_KEY &&
+            order.paystackReference &&
+            !order.paystackReference.startsWith("DUMMY_")
+          ) {
+            try {
+              const axios = require("axios");
+              await axios.post(
+                "https://api.paystack.co/refund",
+                {
+                  transaction: order.paystackReference,
+                  merchant_note: cancelReason || "Cancelled by Fashion Hubsession Admin",
+                },
+                {
+                  headers: {
+                    Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
+                    "Content-Type": "application/json",
+                  },
+                }
+              );
+            } catch (paystackErr) {
+              console.warn(
+                "[Order Refund] Paystack refund call skipped/failed:",
+                paystackErr.message
+              );
+            }
+          }
+        }
+
+        await Activity.create({
+          user: req.user._id,
+          action:
+            order.paymentStatus === "refunded"
+              ? "order_refunded"
+              : "order_cancelled",
+          details: `Order #${order._id.toString().slice(-8).toUpperCase()} cancelled${
+            order.paymentStatus === "refunded" ? " & refunded" : ""
+          }${cancelReason ? ` (${cancelReason})` : ""}`,
+        });
+      }
+
+      order.updated = new Date();
       await order.save();
+
+      const shortCode = order._id.toString().slice(-8).toUpperCase();
+      const notifTitle =
+        order.status === "Cancelled"
+          ? order.paymentStatus === "refunded"
+            ? "Order Cancelled & Refunded"
+            : "Order Cancelled"
+          : "Order Status Updated";
 
       const notification = new Notification({
         user: order.user,
-        title: "Order Status Updated",
-        description: `Order #${order._id
-          .toString()
-          .slice(-8)
-          .toUpperCase()} is now "${order.status}".`,
+        title: notifTitle,
+        description:
+          order.status === "Cancelled"
+            ? `Order #${shortCode} was cancelled${
+                order.paymentStatus === "refunded"
+                  ? " and your payment has been marked for refund"
+                  : ""
+              }.`
+            : `Order #${shortCode} is now "${order.status}".`,
         type: "order",
         onClick: `/orders/${order._id}`,
       });
@@ -541,7 +628,10 @@ router.put(
 
       res.json({
         success: true,
-        message: "Order updated successfully",
+        message:
+          order.status === "Cancelled" && order.paymentStatus === "refunded"
+            ? "Order cancelled & refunded successfully"
+            : "Order updated successfully",
         data: order,
       });
     } catch (error) {
