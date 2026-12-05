@@ -42,8 +42,18 @@ const categorySchema = new mongoose.Schema(
     },
     categoryType: {
       type: String,
-      enum: ["bags", "shoes_accessories", "general"],
+      trim: true,
       default: "general",
+    },
+    collectionRef: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Collection",
+      required: false,
+    },
+    collectionName: {
+      type: String,
+      trim: true,
+      default: "",
     },
     subcategories: [subcategorySchema],
   },

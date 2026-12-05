@@ -63,8 +63,30 @@ describe("Gift Cards & Public Order Tracking Routes", () => {
     expect(notFoundRes.status).toBe(404);
   });
 
-  it("purchases, activates, and validates a gift card", async () => {
+  it("creates unique collections, dynamic gift card tiers, purchases, activates via Paystack, and validates a gift card", async () => {
     const { token: adminToken } = await createAdminWithToken();
+    await createUserWithToken({
+      email: "tolu@example.com",
+      firstName: "Tolu",
+      lastName: "Adeyemi",
+    });
+
+    const colRes = await request(app)
+      .post("/api/collections/admin/create")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ name: "Heritage Aso-Oke" });
+    expect(colRes.status).toBe(201);
+    const dupColRes = await request(app)
+      .post("/api/collections/admin/create")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ name: "Heritage Aso-Oke" });
+    expect(dupColRes.status).toBe(409);
+
+    const tierRes = await request(app)
+      .post("/api/gift-cards/admin/tiers")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ amount: 50000, label: "Gold Tier" });
+    expect(tierRes.status).toBe(201);
 
     const purchaseRes = await request(app).post("/api/gift-cards/purchase").send({
       amount: 50000,
@@ -80,12 +102,13 @@ describe("Gift Cards & Public Order Tracking Routes", () => {
     expect(purchaseRes.status).toBe(201);
     const card = purchaseRes.body.data.giftCard;
     expect(card.code).toMatch(/^FH-GIFT-/);
+    expect(purchaseRes.body.data.payment.authorizationUrl).toContain("reference=");
 
-    const activateRes = await request(app)
-      .put(`/api/gift-cards/admin/update/${card._id}`)
-      .set("Authorization", `Bearer ${adminToken}`)
-      .send({ status: "active", paymentStatus: "completed" });
-    expect(activateRes.status).toBe(200);
+    const verifyRes = await request(app).post(
+      `/api/gift-cards/verify/${card.paystackReference}`
+    );
+    expect(verifyRes.status).toBe(200);
+    expect(verifyRes.body.data.status).toBe("active");
 
     const validateRes = await request(app)
       .post("/api/gift-cards/validate")

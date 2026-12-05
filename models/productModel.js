@@ -20,7 +20,7 @@ const productSchema = new mongoose.Schema(
     },
     productType: {
       type: String,
-      enum: ["bags", "shoes", "belts", "wallets", "purses", "accessories"],
+      trim: true,
       required: true,
       default: "bags",
     },
@@ -28,6 +28,16 @@ const productSchema = new mongoose.Schema(
       type: String,
       trim: true,
       default: "",
+    },
+    collectionRef: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Collection",
+      required: false,
+    },
+    availabilityStatus: {
+      type: String,
+      enum: ["in_store", "pre_order"],
+      default: "in_store",
     },
     material: {
       type: String,

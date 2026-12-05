@@ -1,12 +1,10 @@
 // utils/emailServices.js
+const fs = require("fs");
+const path = require("path");
 const { Resend } = require("resend");
 
 const BRAND_NAME = "Fashion Hubsession";
 const BRAND_TAGLINE = "Style. Elegance. Confidence.";
-const BRAND_COLOR = "#C6A15B"; // Champagne Gold
-const SECONDARY_COLOR = "#0B0B0B"; // Luxury Black
-const IVORY_BG = "#F5F0E6"; // Soft Ivory
-const TAUPE_TEXT = "#A58B72"; // Warm Taupe
 const WHATSAPP_DISPLAY = "08021175935";
 const INSTAGRAM_HANDLE = "@fashionhubsessionbyomodunni";
 
@@ -15,6 +13,34 @@ const ADMIN_FRONTEND_URL =
   process.env.ADMIN_URL ||
   process.env.ADMIN_FRONTEND_URL ||
   "http://localhost:3001";
+const PRODUCTION_LOGO_URL =
+  process.env.EMAIL_LOGO_URL ||
+  "https://www.fashionhubsession.com/main-logo-transparent.jpeg";
+
+const LOCAL_LOGO_PATH = path.resolve(
+  __dirname,
+  "../assets/main-logo-transparent.jpeg"
+);
+
+const getLogoPayload = () => {
+  try {
+    if (fs.existsSync(LOCAL_LOGO_PATH)) {
+      return {
+        src: "cid:fh-logo",
+        attachments: [
+          {
+            filename: "main-logo-transparent.jpeg",
+            content: fs.readFileSync(LOCAL_LOGO_PATH),
+            contentId: "fh-logo",
+          },
+        ],
+      };
+    }
+  } catch {
+    // Fallback to production URL if local asset cannot be read
+  }
+  return { src: PRODUCTION_LOGO_URL, attachments: [] };
+};
 
 const formatCurrency = (amount, currency = "NGN") => {
   const symbols = { NGN: "₦", USD: "$", GBP: "£", EUR: "€" };
@@ -34,20 +60,40 @@ const getResendClient = () => {
   return new Resend(process.env.RESEND_API_KEY);
 };
 
-const emailWrapper = (content) => `
-  <div style="font-family: 'Georgia', Arial, sans-serif; max-width: 600px; margin: auto; border: 1px solid #e5dfd3; border-radius: 8px; overflow: hidden; background-color: #ffffff;">
-    <div style="background-color: ${SECONDARY_COLOR}; padding: 26px 20px; text-align: center; border-bottom: 3px solid ${BRAND_COLOR};">
-      <h1 style="color: ${BRAND_COLOR}; margin: 0; letter-spacing: 3px; font-size: 21px; text-transform: uppercase;">${BRAND_NAME}</h1>
-      <p style="color: ${IVORY_BG}; margin: 6px 0 0 0; font-size: 11px; letter-spacing: 2px; text-transform: uppercase;">${BRAND_TAGLINE}</p>
+const emailWrapper = (content, logoSrc) => `
+  <div style="background-color: #f7f7f7; padding: 32px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+    <div style="max-width: 580px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e5e5e5; border-radius: 8px; overflow: hidden;">
+      <div style="padding: 28px 32px; text-align: center; border-bottom: 1px solid #ececec; background-color: #ffffff;">
+        <img src="${logoSrc}" alt="${BRAND_NAME}" width="56" height="56" style="display: block; margin: 0 auto 12px auto; border-radius: 10px; object-fit: contain;" />
+        <p style="margin: 0; font-size: 15px; font-weight: 600; letter-spacing: 3px; text-transform: uppercase; color: #111111;">${BRAND_NAME}</p>
+        <p style="margin: 4px 0 0 0; font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: #737373;">${BRAND_TAGLINE}</p>
+      </div>
+      <div style="padding: 32px; color: #222222; font-size: 14px; line-height: 1.65;">
+        ${content}
+      </div>
+      <div style="padding: 20px 32px; text-align: center; font-size: 12px; color: #737373; border-top: 1px solid #ececec; background-color: #fafafa;">
+        <p style="margin: 0 0 4px 0; color: #111111; font-weight: 600;">${BRAND_NAME}</p>
+        <p style="margin: 0 0 4px 0;">WhatsApp: ${WHATSAPP_DISPLAY} &bull; Instagram: ${INSTAGRAM_HANDLE}</p>
+        <p style="margin: 0;">&copy; ${new Date().getFullYear()} ${BRAND_NAME}. All rights reserved.</p>
+      </div>
     </div>
-    <div style="padding: 30px; color: #222222; line-height: 1.65; background-color: #ffffff; font-family: Arial, sans-serif;">
-      ${content}
-    </div>
-    <div style="background-color: ${IVORY_BG}; padding: 20px; text-align: center; font-size: 12px; color: ${TAUPE_TEXT}; border-top: 1px solid #e5dfd3; font-family: Arial, sans-serif;">
-      <p style="margin: 0 0 6px 0; color: ${SECONDARY_COLOR}; font-weight: bold;">${BRAND_NAME} &mdash; More Than Fashion, It's a Statement.</p>
-      <p style="margin: 0 0 6px 0;">WhatsApp: ${WHATSAPP_DISPLAY} &bull; Instagram: ${INSTAGRAM_HANDLE}</p>
-      <p style="margin: 0;">&copy; ${new Date().getFullYear()} ${BRAND_NAME}. All rights reserved.</p>
-    </div>
+  </div>
+`;
+
+const infoBox = (rows) => `
+  <div style="background-color: #fafafa; border: 1px solid #e5e5e5; border-radius: 6px; padding: 16px 20px; margin: 20px 0;">
+    ${rows
+      .map(
+        ([label, value]) =>
+          `<p style="margin: 4px 0; font-size: 13px; color: #333333;"><strong style="color: #111111;">${label}:</strong> ${value}</p>`
+      )
+      .join("")}
+  </div>
+`;
+
+const ctaButton = (href, label) => `
+  <div style="margin: 24px 0;">
+    <a href="${href}" style="background-color: #111111; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; display: inline-block; font-size: 13px; font-weight: 600; letter-spacing: 0.4px;">${label}</a>
   </div>
 `;
 
@@ -64,12 +110,14 @@ const sendEmail = async (to, subject, html, useWrapper = true) => {
     const fromName = process.env.RESEND_FROM_NAME || BRAND_NAME;
     const fromEmail =
       process.env.RESEND_FROM_EMAIL || "noreply@fashionhubsession.com";
+    const { src, attachments } = getLogoPayload();
 
     const response = await resend.emails.send({
       from: `${fromName} <${fromEmail}>`,
       to,
       subject,
-      html: useWrapper ? emailWrapper(html) : html,
+      html: useWrapper ? emailWrapper(html, src) : html,
+      ...(useWrapper && attachments.length > 0 ? { attachments } : {}),
     });
     return response;
   } catch (error) {
@@ -81,12 +129,10 @@ const sendEmail = async (to, subject, html, useWrapper = true) => {
 const emailServices = {
   sendWelcome: async (email, name) => {
     const html = `
-      <h2 style="color: ${SECONDARY_COLOR};">Welcome to ${BRAND_NAME}, ${name}!</h2>
-      <p>Thank you for joining <strong>${BRAND_NAME}</strong>. We are delighted to welcome you into a world where creativity meets craftsmanship.</p>
-      <p>Explore our curated collection of handcrafted Aso-oke, leather, and velvet handbags, stylish shoes, belts, wallets, purses, and timeless fashion accessories.</p>
-      <div style="margin-top: 24px;">
-        <a href="${FRONTEND_URL}/shop" style="background: ${SECONDARY_COLOR}; color: ${BRAND_COLOR}; border: 1px solid ${BRAND_COLOR}; padding: 12px 26px; text-decoration: none; border-radius: 4px; display: inline-block; font-weight: bold; letter-spacing: 1px;">Explore the Collection</a>
-      </div>
+      <h2 style="margin: 0 0 12px 0; font-size: 18px; color: #111111;">Welcome to ${BRAND_NAME}, ${name}</h2>
+      <p>Thank you for verifying your account with <strong>${BRAND_NAME}</strong>.</p>
+      <p>Your account is now active. Explore handcrafted Aso-oke, leather, and velvet pieces, footwear, accessories, and luxury gifting.</p>
+      ${ctaButton(`${FRONTEND_URL}/shop`, "Explore the Collection")}
     `;
     await sendEmail(email, `Welcome to ${BRAND_NAME}`, html);
   },
@@ -96,12 +142,12 @@ const emailServices = {
       console.log(`[AUTH OTP] User: ${email} | OTP: ${otp}`);
     }
     const html = `
-      <h2 style="color: ${SECONDARY_COLOR};">Verify Your Email</h2>
-      <p>Use the verification code below to complete your registration. This code is valid for 10 minutes.</p>
-      <div style="background: ${IVORY_BG}; padding: 20px; text-align: center; font-size: 32px; font-weight: bold; letter-spacing: 8px; color: ${SECONDARY_COLOR}; border: 1px solid ${BRAND_COLOR}; border-radius: 5px; margin: 20px 0;">
+      <h2 style="margin: 0 0 12px 0; font-size: 18px; color: #111111;">Verify Your Email</h2>
+      <p>Enter the 6-digit verification code below to complete your registration. This code is valid for 10 minutes.</p>
+      <div style="background-color: #fafafa; border: 1px solid #e5e5e5; border-radius: 6px; padding: 18px; text-align: center; font-size: 28px; font-weight: 700; letter-spacing: 8px; color: #111111; margin: 20px 0;">
         ${otp}
       </div>
-      <p>If you didn't request this, please ignore this email.</p>
+      <p style="font-size: 12px; color: #666666;">If you did not request this code, you can safely ignore this email.</p>
     `;
     await sendEmail(email, `Your ${BRAND_NAME} Verification Code`, html);
   },
@@ -111,12 +157,12 @@ const emailServices = {
       console.log(`[ADMIN AUTH OTP] Admin: ${email} | OTP: ${otp}`);
     }
     const html = `
-      <h2 style="color: ${SECONDARY_COLOR};">Admin Authentication Code</h2>
-      <p>An admin sign-in attempt was initiated for your <strong>${BRAND_NAME} Admin</strong> account. Enter the OTP below within 5 minutes:</p>
-      <div style="background: ${SECONDARY_COLOR}; padding: 20px; text-align: center; font-size: 32px; font-weight: bold; letter-spacing: 8px; color: ${BRAND_COLOR}; border-radius: 5px; margin: 20px 0;">
+      <h2 style="margin: 0 0 12px 0; font-size: 18px; color: #111111;">Admin Verification Code</h2>
+      <p>An administrator sign-in was requested for your <strong>${BRAND_NAME}</strong> console. Enter the code below within 5 minutes:</p>
+      <div style="background-color: #111111; border-radius: 6px; padding: 18px; text-align: center; font-size: 28px; font-weight: 700; letter-spacing: 8px; color: #ffffff; margin: 20px 0;">
         ${otp}
       </div>
-      <p style="color: #666666; font-size: 13px;">If you did not attempt to sign in, please reset your password immediately.</p>
+      <p style="font-size: 12px; color: #666666;">If you did not attempt to sign in, please reset your password immediately.</p>
     `;
     await sendEmail(email, `${BRAND_NAME} Admin Login OTP`, html);
   },
@@ -127,29 +173,29 @@ const emailServices = {
     }
     const resetLink = `${FRONTEND_URL}/reset-password/${token}`;
     const html = `
-      <h2 style="color: ${SECONDARY_COLOR};">Password Reset Request</h2>
-      <p>We received a request to reset your password. Click the button below to set a new one:</p>
-      <div style="margin: 30px 0; text-align: center;">
-        <a href="${resetLink}" style="background: ${SECONDARY_COLOR}; color: ${BRAND_COLOR}; border: 1px solid ${BRAND_COLOR}; padding: 15px 30px; text-decoration: none; border-radius: 5px; display: inline-block; font-weight: bold;">Reset Password</a>
-      </div>
-      <p>If you did not request this, your password will remain unchanged. This link expires in 1 hour.</p>
-      <p style="font-size: 12px; color: #999999;">If the button above doesn't work, copy and paste this link into your browser:<br>${resetLink}</p>
+      <h2 style="margin: 0 0 12px 0; font-size: 18px; color: #111111;">Password Reset Request</h2>
+      <p>We received a request to reset your password. Click the button below to choose a new one:</p>
+      ${ctaButton(resetLink, "Reset Password")}
+      <p style="font-size: 12px; color: #666666;">This link expires in 1 hour. If you did not request a reset, no action is needed.</p>
+      <p style="font-size: 11px; color: #888888; word-break: break-all;">${resetLink}</p>
     `;
     await sendEmail(email, `Reset Your ${BRAND_NAME} Password`, html);
   },
 
   sendOrderConfirmation: async (email, order) => {
     const formattedTotal = formatCurrency(order.amount, order.currency);
+    const shortId = order._id.toString().slice(-8).toUpperCase();
     const html = `
-      <h2 style="color: ${SECONDARY_COLOR};">Order Received!</h2>
-      <p>Thank you for shopping with <strong>${BRAND_NAME}</strong>. Your order <strong>#${order._id.toString().slice(-8).toUpperCase()}</strong> has been created.</p>
-      <div style="background-color: ${IVORY_BG}; padding: 15px; border-left: 4px solid ${BRAND_COLOR}; border-radius: 5px; margin: 20px 0;">
-        <p style="margin: 5px 0;"><strong>Order Channel:</strong> ${order.orderChannel || "online"}</p>
-        <p style="margin: 5px 0;"><strong>Payment Method:</strong> ${order.paymentMethod || "paystack"}</p>
-        <p style="margin: 5px 0;"><strong>Total Amount:</strong> ${formattedTotal}</p>
-        <p style="margin: 5px 0;"><strong>Status:</strong> ${order.status}</p>
-      </div>
-      <p>We will notify you on every step as your pieces are prepared and dispatched.</p>
+      <h2 style="margin: 0 0 12px 0; font-size: 18px; color: #111111;">Order Received — #${shortId}</h2>
+      <p>Thank you for shopping with <strong>${BRAND_NAME}</strong>. We have received your order and will keep you updated as it is prepared.</p>
+      ${infoBox([
+        ["Order ID", `#${shortId}`],
+        ["Order Channel", order.orderChannel || "online"],
+        ["Payment Method", (order.paymentMethod || "paystack").replace(/_/g, " ")],
+        ["Total Payable", formattedTotal],
+        ["Status", order.status],
+      ])}
+      ${ctaButton(`${FRONTEND_URL}/track-order`, "Track Your Order")}
     `;
     await sendEmail(email, `Order Confirmation — ${BRAND_NAME}`, html);
   },
@@ -158,65 +204,83 @@ const emailServices = {
     if (!process.env.RESEND_TO_EMAIL) return;
     const formattedTotal = formatCurrency(order.amount, order.currency);
     const html = `
-      <h2 style="color: ${SECONDARY_COLOR};">New Order Received</h2>
-      <p>A new order has been placed on the <strong>${BRAND_NAME}</strong> store.</p>
-      <div style="background-color: ${IVORY_BG}; padding: 15px; border-left: 4px solid ${BRAND_COLOR}; border-radius: 5px; margin: 20px 0;">
-        <p style="margin: 5px 0;"><strong>Customer Email:</strong> ${order.email}</p>
-        <p style="margin: 5px 0;"><strong>Order ID:</strong> ${order._id}</p>
-        <p style="margin: 5px 0;"><strong>Channel:</strong> ${order.orderChannel || "online"}</p>
-        <p style="margin: 5px 0;"><strong>Total Amount:</strong> ${formattedTotal}</p>
-      </div>
-      <a href="${ADMIN_FRONTEND_URL}/orders" style="background: ${SECONDARY_COLOR}; color: ${BRAND_COLOR}; padding: 10px 18px; text-decoration: none; border-radius: 4px; display: inline-block; font-weight: bold;">View Order in Admin Dashboard</a>
+      <h2 style="margin: 0 0 12px 0; font-size: 18px; color: #111111;">New Order Received</h2>
+      <p>A new order has been placed on the <strong>${BRAND_NAME}</strong> storefront.</p>
+      ${infoBox([
+        ["Customer Email", order.email],
+        ["Order ID", order._id],
+        ["Channel", order.orderChannel || "online"],
+        ["Total Amount", formattedTotal],
+      ])}
+      ${ctaButton(`${ADMIN_FRONTEND_URL}/orders`, "View Order in Console")}
     `;
     await sendEmail(
       process.env.RESEND_TO_EMAIL,
-      `New ${BRAND_NAME} Order Alert!`,
+      `New ${BRAND_NAME} Order Alert`,
       html
     );
   },
 
   sendPaymentConfirmation: async (email, order) => {
-    const formattedTotal = formatCurrency(order.paidAmount || order.amount, order.currency);
+    const formattedTotal = formatCurrency(
+      order.paidAmount || order.amount,
+      order.currency
+    );
+    const shortId = order._id.toString().slice(-8).toUpperCase();
     const html = `
-      <h2 style="color: ${SECONDARY_COLOR};">Payment Confirmed!</h2>
-      <p>We have received your payment for order <strong>#${order._id.toString().slice(-8).toUpperCase()}</strong>.</p>
-      <div style="background-color: ${IVORY_BG}; padding: 15px; border-left: 4px solid ${BRAND_COLOR}; border-radius: 5px; margin: 20px 0;">
-        <p style="margin: 5px 0;"><strong>Amount Paid:</strong> ${formattedTotal}</p>
-        <p style="margin: 5px 0;"><strong>Reference:</strong> ${order.paystackReference || order.transactionRef || order._id}</p>
-        <p style="margin: 5px 0;"><strong>Status:</strong> ${order.status}</p>
-      </div>
-      <p>Our artisans and fulfilment team are preparing your order with care.</p>
+      <h2 style="margin: 0 0 12px 0; font-size: 18px; color: #111111;">Payment Confirmed — #${shortId}</h2>
+      <p>We have received your payment for order <strong>#${shortId}</strong>. Our artisans are preparing your pieces.</p>
+      ${infoBox([
+        ["Amount Paid", formattedTotal],
+        ["Reference", order.paystackReference || order.transactionRef || order._id],
+        ["Status", order.status],
+      ])}
+      ${ctaButton(`${FRONTEND_URL}/account`, "View Order in Account")}
     `;
     await sendEmail(email, `Payment Confirmed — ${BRAND_NAME}`, html);
   },
 
   sendOrderStatusUpdate: async (email, status, orderId, trackingNumber = "") => {
-    const trackingNote = trackingNumber
-      ? `<p style="margin: 10px 0;"><strong>Tracking Number:</strong> ${trackingNumber}</p>`
-      : "";
+    const shortId = orderId.toString().slice(-8).toUpperCase();
+    const rows = [["Order ID", `#${shortId}`], ["New Status", status]];
+    if (trackingNumber) rows.push(["Tracking Number", trackingNumber]);
     const html = `
-      <h2 style="color: ${SECONDARY_COLOR};">Order Update</h2>
-      <p>The status of your order <strong>#${orderId.toString().slice(-8).toUpperCase()}</strong> has been updated:</p>
-      <div style="margin: 20px 0; padding: 15px; background-color: ${IVORY_BG}; border-left: 4px solid ${BRAND_COLOR};">
-        <p style="margin: 0; font-size: 18px;">New Status: <strong>${status}</strong></p>
-        ${trackingNote}
-      </div>
-      <p>Log in to your account to view full details.</p>
+      <h2 style="margin: 0 0 12px 0; font-size: 18px; color: #111111;">Order Status Update</h2>
+      <p>Your order <strong>#${shortId}</strong> has a new status update:</p>
+      ${infoBox(rows)}
+      ${ctaButton(`${FRONTEND_URL}/track-order`, "Track Shipment")}
     `;
     await sendEmail(email, `Update on your ${BRAND_NAME} Order`, html);
+  },
+
+  sendGiftCardActivated: async (giftCard) => {
+    const formattedAmount = formatCurrency(giftCard.amount, giftCard.currency);
+    const recipientHtml = `
+      <h2 style="margin: 0 0 12px 0; font-size: 18px; color: #111111;">You Received a ${BRAND_NAME} Gift Card</h2>
+      <p>Hi <strong>${giftCard.recipientName}</strong>, <strong>${giftCard.senderName}</strong> sent you a luxury gift card to shop at ${BRAND_NAME}.</p>
+      <div style="background-color: #111111; color: #ffffff; border-radius: 8px; padding: 20px; text-align: center; margin: 20px 0;">
+        <p style="margin: 0 0 6px 0; font-size: 12px; color: #cccccc; text-transform: uppercase; letter-spacing: 2px;">Gift Card Code</p>
+        <p style="margin: 0 0 10px 0; font-size: 22px; font-weight: 700; letter-spacing: 3px; font-family: monospace;">${giftCard.code}</p>
+        <p style="margin: 0; font-size: 16px; font-weight: 600;">Balance: ${formattedAmount}</p>
+      </div>
+      ${giftCard.message ? `<p style="font-style: italic; color: #444444;">"${giftCard.message}"</p>` : ""}
+      ${ctaButton(`${FRONTEND_URL}/shop`, "Redeem at Checkout")}
+    `;
+    await sendEmail(
+      giftCard.recipientEmail,
+      `You Received a ${BRAND_NAME} Gift Card`,
+      recipientHtml
+    );
   },
 
   sendNewsletterWelcome: async (email, unsubscribeToken) => {
     const unsubscribeLink = `${FRONTEND_URL}/newsletter/unsubscribe?token=${unsubscribeToken}`;
     const html = `
-      <h2 style="color: ${SECONDARY_COLOR};">Welcome to the ${BRAND_NAME} VIP Circle!</h2>
-      <p>Thank you for subscribing to the official <strong>${BRAND_NAME}</strong> newsletter.</p>
-      <p>Be the first to discover new handcrafted Aso-oke &amp; leather bag drops, limited-edition accessories, style lookbooks, and private seasonal offers.</p>
-      <div style="margin-top: 24px;">
-        <a href="${FRONTEND_URL}/shop" style="background: ${SECONDARY_COLOR}; color: ${BRAND_COLOR}; border: 1px solid ${BRAND_COLOR}; padding: 12px 24px; text-decoration: none; border-radius: 4px; display: inline-block; font-weight: bold;">Shop New Arrivals</a>
-      </div>
+      <h2 style="margin: 0 0 12px 0; font-size: 18px; color: #111111;">Welcome to the ${BRAND_NAME} VIP Circle</h2>
+      <p>Thank you for subscribing. You will be the first to hear about new Aso-oke, leather, and velvet drops and private seasonal offers.</p>
+      ${ctaButton(`${FRONTEND_URL}/shop`, "Shop New Arrivals")}
       <p style="margin-top: 24px; font-size: 11px; color: #888888;">
-        Don't want to receive these emails? <a href="${unsubscribeLink}" style="color: #888888;">Unsubscribe here</a>.
+        <a href="${unsubscribeLink}" style="color: #888888;">Unsubscribe</a>
       </p>
     `;
     await sendEmail(email, `Welcome to ${BRAND_NAME}`, html);
@@ -227,8 +291,7 @@ const emailServices = {
     const footerHtml = `
       ${htmlContent}
       <p style="margin-top: 28px; padding-top: 16px; border-top: 1px solid #eeeeee; font-size: 11px; color: #888888; text-align: center;">
-        You received this email because you subscribed to ${BRAND_NAME} updates.
-        <br />
+        You received this email because you subscribed to ${BRAND_NAME} updates.<br />
         <a href="${unsubscribeLink}" style="color: #888888;">Unsubscribe</a>
       </p>
     `;
@@ -237,14 +300,14 @@ const emailServices = {
 
   sendInquiryConfirmation: async (inquiry) => {
     const html = `
-      <h2 style="color: ${SECONDARY_COLOR};">We Received Your Message!</h2>
+      <h2 style="margin: 0 0 12px 0; font-size: 18px; color: #111111;">We Received Your Message</h2>
       <p>Hi <strong>${inquiry.fullName}</strong>,</p>
-      <p>Thank you for contacting <strong>${BRAND_NAME}</strong>. Our team has received your ${inquiry.inquiryType.replace("_", " ")} inquiry and will respond shortly.</p>
-      <div style="background-color: ${IVORY_BG}; padding: 15px; border-left: 4px solid ${BRAND_COLOR}; border-radius: 5px; margin: 20px 0;">
-        <p style="margin: 5px 0;"><strong>Subject:</strong> ${inquiry.subject || inquiry.inquiryType}</p>
-        <p style="margin: 5px 0;"><strong>Status:</strong> ${inquiry.status}</p>
-      </div>
-      <p style="color: #666; font-size: 13px;">Need immediate assistance? Reach us directly on WhatsApp at ${WHATSAPP_DISPLAY}.</p>
+      <p>Thank you for contacting <strong>${BRAND_NAME}</strong>. Our client concierge will respond shortly.</p>
+      ${infoBox([
+        ["Subject", inquiry.subject || inquiry.inquiryType],
+        ["Status", inquiry.status],
+      ])}
+      <p style="font-size: 12px; color: #666666;">For immediate assistance, reach us on WhatsApp at ${WHATSAPP_DISPLAY}.</p>
     `;
     return sendEmail(inquiry.email, `Inquiry Received — ${BRAND_NAME}`, html);
   },
@@ -252,21 +315,18 @@ const emailServices = {
   sendAdminInquiryNotification: async (inquiry) => {
     const adminEmail =
       process.env.RESEND_TO_EMAIL || "fashionhubsession@gmail.com";
+    const rows = [
+      ["Name", inquiry.fullName],
+      ["Email", inquiry.email],
+      ["Type", inquiry.inquiryType],
+    ];
+    if (inquiry.phone) rows.push(["Phone", inquiry.phone]);
+    if (inquiry.subject) rows.push(["Subject", inquiry.subject]);
     const html = `
-      <h2 style="color: ${SECONDARY_COLOR};">New Customer Inquiry</h2>
-      <p>A new inquiry has been submitted on the <strong>${BRAND_NAME}</strong> website.</p>
-      <div style="background-color: ${IVORY_BG}; padding: 15px; border-left: 4px solid ${BRAND_COLOR}; border-radius: 5px; margin: 20px 0;">
-        <p style="margin: 5px 0;"><strong>Name:</strong> ${inquiry.fullName}</p>
-        <p style="margin: 5px 0;"><strong>Email:</strong> ${inquiry.email}</p>
-        ${inquiry.phone ? `<p style="margin: 5px 0;"><strong>Phone:</strong> ${inquiry.phone}</p>` : ""}
-        <p style="margin: 5px 0;"><strong>Type:</strong> ${inquiry.inquiryType}</p>
-        ${inquiry.subject ? `<p style="margin: 5px 0;"><strong>Subject:</strong> ${inquiry.subject}</p>` : ""}
-        <p style="margin: 10px 0 5px 0;"><strong>Message:</strong></p>
-        <div style="background: #ffffff; padding: 10px; border-left: 3px solid ${BRAND_COLOR}; font-style: italic;">
-          ${inquiry.message}
-        </div>
-      </div>
-      <p><a href="${ADMIN_FRONTEND_URL}/inquiries" style="display: inline-block; background-color: ${SECONDARY_COLOR}; color: ${BRAND_COLOR}; padding: 10px 18px; text-decoration: none; border-radius: 4px; font-weight: bold;">View Inquiries in Admin Dashboard</a></p>
+      <h2 style="margin: 0 0 12px 0; font-size: 18px; color: #111111;">New Customer Inquiry</h2>
+      ${infoBox(rows)}
+      <p style="background: #fafafa; border: 1px solid #e5e5e5; padding: 12px; border-radius: 6px; font-style: italic;">${inquiry.message}</p>
+      ${ctaButton(`${ADMIN_FRONTEND_URL}/inquiries`, "View Inquiries in Console")}
     `;
     return sendEmail(
       adminEmail,

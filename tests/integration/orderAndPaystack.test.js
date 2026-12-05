@@ -77,7 +77,7 @@ describe("Orders & Paystack Payment Routes", () => {
     expect(res.body.data.order.deliveryFee).toBe(4500);
     expect(res.body.data.order.amount).toBe(94500);
     expect(res.body.data.order.currency).toBe("NGN");
-    expect(res.body.data.payment.status).toBe("PENDING_CONFIGURATION");
+    expect(res.body.data.payment.status).toBe("DUMMY_INITIALIZED");
     expect(res.body.data.whatsappOrderUrl).toContain("https://wa.me/2348021175935");
 
     const updatedProduct = await Product.findById(product._id);

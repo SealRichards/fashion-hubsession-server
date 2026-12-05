@@ -31,6 +31,8 @@ const activitySchema = new mongoose.Schema(
         "BLOG_CREATED",
         "BLOG_UPDATED",
         "BLOG_DELETED",
+        "GIFT_CARD_ACTIVATED",
+        "GIFT_CARD_REDEEMED",
       ],
     },
     details: { type: String, required: true },

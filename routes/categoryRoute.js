@@ -2,6 +2,7 @@
 const express = require("express");
 const router = express.Router();
 const Category = require("../models/categoryModel");
+const Collection = require("../models/collectionModel");
 const authMiddleware = require("../middlewares/authMiddleware");
 const adminMiddleware = require("../middlewares/adminMiddleware");
 
@@ -26,8 +27,16 @@ router.get("/get-all-categories", async (req, res) => {
 // Admin: Create category
 router.post("/create", authMiddleware, adminMiddleware, async (req, res) => {
   try {
-    const { categoryName, slug, description, image, categoryType, subcategories } =
-      req.body;
+    const {
+      categoryName,
+      slug,
+      description,
+      image,
+      categoryType,
+      collectionId,
+      collectionName,
+      subcategories,
+    } = req.body;
     const normalizedSubcategories = Array.isArray(subcategories)
       ? subcategories.map((sub) => ({
           ...sub,
@@ -35,12 +44,27 @@ router.post("/create", authMiddleware, adminMiddleware, async (req, res) => {
         }))
       : [];
 
+    let resolvedCollectionRef = undefined;
+    let resolvedCollectionName = collectionName || "";
+    let resolvedCategoryType = categoryType || "general";
+
+    if (collectionId) {
+      const foundCollection = await Collection.findById(collectionId);
+      if (foundCollection) {
+        resolvedCollectionRef = foundCollection._id;
+        resolvedCollectionName = foundCollection.name;
+        resolvedCategoryType = foundCollection.slug;
+      }
+    }
+
     const newCategory = new Category({
       categoryName,
       slug: slug || toSlug(categoryName),
       description: description || "",
       image: image || "",
-      categoryType: categoryType || "general",
+      categoryType: resolvedCategoryType,
+      collectionRef: resolvedCollectionRef,
+      collectionName: resolvedCollectionName,
       subcategories: normalizedSubcategories,
     });
     await newCategory.save();
