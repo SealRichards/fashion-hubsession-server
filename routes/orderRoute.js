@@ -102,12 +102,13 @@ router.post("/create-order", authMiddleware, async (req, res) => {
     let deliveryFee = 0;
     const resolvedCountry = country || "Nigeria";
     if (requiresShipping && resolvedCountry) {
-      const deliveryFeeRecord = await DeliveryFee.findOne({
+      const deliveryFeeRecords = await DeliveryFee.find({
         country: resolvedCountry.trim().toLowerCase(),
       });
-      const deliveryFeeObj = deliveryFeeRecord?.states.find(
-        (s) => s.state === state?.trim().toLowerCase()
-      );
+      const normalizedState = state?.trim().toLowerCase();
+      const deliveryFeeObj = deliveryFeeRecords
+        .flatMap((record) => record.states || [])
+        .find((s) => s.state?.trim().toLowerCase() === normalizedState);
       deliveryFee = deliveryFeeObj ? deliveryFeeObj.fee : 0;
     }
 
