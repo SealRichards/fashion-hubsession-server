@@ -310,11 +310,12 @@ router.post("/create-order", authMiddleware, async (req, res) => {
 
     // Notify All Admins
     const admins = await User.find({ role: "admin" });
+    const orderDisplayTotal = Number(totalAmount || 0) + Number(giftCardAmount || 0);
     for (const admin of admins) {
       const adminNotification = new Notification({
         user: admin._id,
         title: "New Order Alert!",
-        description: `A new ${resolvedChannel} order of ${resolvedCurrency} ${totalAmount.toLocaleString()} was placed by ${newOrder.email}`,
+        description: `A new ${resolvedChannel} order of ${resolvedCurrency} ${orderDisplayTotal.toLocaleString()} was placed by ${newOrder.email}`,
         type: "order",
         onClick: "/orders",
       });
