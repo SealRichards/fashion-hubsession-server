@@ -136,8 +136,13 @@ router.post("/create-order", authMiddleware, async (req, res) => {
     let giftCardAmount = 0;
     let appliedGiftCardCode = "";
     let redeemedGiftCard = null;
+    const requestedMethod = paymentMethod || "paystack";
 
-    if (giftCardCode && String(giftCardCode).trim()) {
+    if (requestedMethod === "gift_card" && (!giftCardCode || !String(giftCardCode).trim())) {
+      throw new Error("Please provide an active gift card code to pay by gift card");
+    }
+
+    if (giftCardCode && String(giftCardCode).trim() && requestedMethod !== "paystack") {
       const normalizedCode = String(giftCardCode).trim().toUpperCase();
       redeemedGiftCard = await GiftCard.findOne({
         code: normalizedCode,
@@ -149,9 +154,13 @@ router.post("/create-order", authMiddleware, async (req, res) => {
         throw new Error("Gift card is invalid, inactive, or has zero balance");
       }
 
-      giftCardAmount = Number(
-        Math.min(redeemedGiftCard.balance, amountBeforeGiftCard).toFixed(2)
-      );
+      if (Number(redeemedGiftCard.balance) < amountBeforeGiftCard) {
+        throw new Error(
+          `Gift card balance (${redeemedGiftCard.balance}) must cover the full order total including delivery fee (${amountBeforeGiftCard}). Please choose another card or pay via Paystack.`
+        );
+      }
+
+      giftCardAmount = amountBeforeGiftCard;
       appliedGiftCardCode = redeemedGiftCard.code;
       redeemedGiftCard.balance = Number(
         Math.max(0, redeemedGiftCard.balance - giftCardAmount).toFixed(2)
@@ -169,12 +178,9 @@ router.post("/create-order", authMiddleware, async (req, res) => {
     );
     const totalAmount = remainingPayableAmount;
     const txRef = `fh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const requestedMethod = paymentMethod || "paystack";
     const resolvedPaymentMethod =
       giftCardAmount > 0 && remainingPayableAmount === 0
         ? "gift_card"
-        : giftCardAmount > 0 && requestedMethod === "paystack"
-        ? "gift_card_and_paystack"
         : requestedMethod;
     const isFullyPaidByGiftCard = resolvedPaymentMethod === "gift_card";
     const resolvedChannel =
@@ -521,6 +527,13 @@ router.put(
         previousStatus !== "Cancelled" && order.status === "Cancelled";
 
       if (isTransitioningToCancelled) {
+        if (!cancelReason || !String(cancelReason).trim()) {
+          return res.status(400).json({
+            success: false,
+            message: "Cancellation reason is required",
+          });
+        }
+
         // Restore product inventory & sold counters
         for (const item of order.products || []) {
           if (!item._id) continue;
@@ -538,14 +551,14 @@ router.put(
           const card = await GiftCard.findOne({ code: order.giftCardCode });
           if (card) {
             card.balance = Number(card.balance || 0) + Number(order.giftCardAmount);
-            if (card.status === "redeemed") {
+            if (card.status === "redeemed" || card.status === "expired") {
               card.status = "active";
             }
             await card.save();
           }
         }
 
-        // Handle refund transition when paid or explicitly requested
+        // Handle refund transition when paid or explicitly requested; otherwise mark unpaid pending orders as failed
         if (previousPaymentStatus === "completed" || refund === true) {
           order.paymentStatus = "refunded";
           if (
@@ -554,20 +567,24 @@ router.put(
             !order.paystackReference.startsWith("DUMMY_")
           ) {
             try {
-              const axios = require("axios");
-              await axios.post(
-                "https://api.paystack.co/refund",
-                {
-                  transaction: order.paystackReference,
-                  merchant_note: cancelReason || "Cancelled by Fashion Hubsession Admin",
+              const refundResponse = await fetch("https://api.paystack.co/refund", {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
+                  "Content-Type": "application/json",
                 },
-                {
-                  headers: {
-                    Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
-                    "Content-Type": "application/json",
-                  },
-                }
-              );
+                body: JSON.stringify({
+                  transaction: order.paystackReference,
+                  merchant_note: String(cancelReason).trim(),
+                }),
+              });
+              if (!refundResponse.ok) {
+                const refundErr = await refundResponse.json().catch(() => ({}));
+                console.warn(
+                  "[Order Refund] Paystack refund API returned non-2xx:",
+                  refundErr.message || refundResponse.status
+                );
+              }
             } catch (paystackErr) {
               console.warn(
                 "[Order Refund] Paystack refund call skipped/failed:",
@@ -575,17 +592,19 @@ router.put(
               );
             }
           }
+        } else if (previousPaymentStatus === "pending") {
+          order.paymentStatus = "failed";
         }
 
         await Activity.create({
-          user: req.user._id,
+          user: req.user.userId,
           action:
             order.paymentStatus === "refunded"
-              ? "order_refunded"
-              : "order_cancelled",
+              ? "ORDER_REFUNDED"
+              : "ORDER_CANCELLED",
           details: `Order #${order._id.toString().slice(-8).toUpperCase()} cancelled${
             order.paymentStatus === "refunded" ? " & refunded" : ""
-          }${cancelReason ? ` (${cancelReason})` : ""}`,
+          } (${String(cancelReason).trim()})`,
         });
       }
 

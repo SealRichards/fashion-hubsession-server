@@ -84,4 +84,43 @@ router.get(
   }
 );
 
+// Admin: Delete single activity log
+router.delete(
+  "/admin/delete/:id",
+  authMiddleware,
+  adminMiddleware,
+  async (req, res) => {
+    try {
+      const deleted = await Activity.findByIdAndDelete(req.params.id);
+      if (!deleted) {
+        return res
+          .status(404)
+          .json({ success: false, message: "Activity log not found" });
+      }
+      res.json({
+        success: true,
+        message: "Activity log deleted",
+        data: deleted,
+      });
+    } catch (error) {
+      res.status(500).json({ success: false, message: error.message });
+    }
+  }
+);
+
+// Admin: Clear all activity logs
+router.delete(
+  "/admin/clear",
+  authMiddleware,
+  adminMiddleware,
+  async (req, res) => {
+    try {
+      await Activity.deleteMany({});
+      res.json({ success: true, message: "All activity logs cleared" });
+    } catch (error) {
+      res.status(500).json({ success: false, message: error.message });
+    }
+  }
+);
+
 module.exports = router;
