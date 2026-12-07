@@ -85,6 +85,7 @@ const initializePaystackTransaction = async ({
       email,
       amount: Math.round(Number(amount) * 100), // Paystack expects kobo / lowest denomination
       currency: (currency || "NGN").toUpperCase(),
+      channels: ["card", "bank_transfer", "bank", "ussd"],
       reference,
       callback_url:
         callbackUrl ||
@@ -310,8 +311,11 @@ router.post("/paystack/initialize", authMiddleware, async (req, res) => {
       return res.status(403).json({ success: false, message: "Access denied" });
     }
 
-    const reference =
-      order.paystackReference || order.transactionRef || `fh_${Date.now()}`;
+    const isRetry =
+      order.paymentStatus === "failed" || Boolean(req.body?.forceNewReference);
+    const reference = isRetry
+      ? `fh_retry_${order._id.toString().slice(-6)}_${Date.now()}`
+      : order.paystackReference || order.transactionRef || `fh_${Date.now()}`;
 
     const paymentSession = await initializePaystackTransaction({
       email: order.email,
@@ -357,9 +361,37 @@ router.get("/paystack/verify/:reference", authMiddleware, async (req, res) => {
 
       const txData = await verifyPaystackTransaction(reference, order.amount);
       if (txData.status !== "success") {
+        if (
+          order.paymentStatus !== "completed" &&
+          (txData.status === "failed" || txData.status === "reversed")
+        ) {
+          order.paymentStatus = "failed";
+          order.updated = new Date();
+          await order.save();
+          await Activity.create({
+            user: order.user,
+            action: "PAYMENT_FAILED",
+            details: `Paystack payment ${txData.status} for Order #${order._id
+              .toString()
+              .slice(-8)
+              .toUpperCase()} (${txData.gateway_response || reference})`,
+          });
+        }
         return res.status(400).json({
           success: false,
-          message: `Payment not successful (status: ${txData.status})`,
+          message:
+            txData.gateway_response ||
+            `Payment not successful (status: ${txData.status})`,
+          data: {
+            kind: "order",
+            orderId: order._id,
+            reference,
+            paymentStatus: txData.status,
+            gatewayResponse: txData.gateway_response || "",
+            channel: txData.channel || "",
+            amount: order.amount,
+            currency: order.currency || "NGN",
+          },
         });
       }
 
@@ -390,9 +422,28 @@ router.get("/paystack/verify/:reference", authMiddleware, async (req, res) => {
     if (giftCard) {
       const txData = await verifyPaystackTransaction(reference, giftCard.amount);
       if (txData.status !== "success") {
+        if (
+          giftCard.paymentStatus !== "completed" &&
+          (txData.status === "failed" || txData.status === "reversed")
+        ) {
+          giftCard.paymentStatus = "failed";
+          await giftCard.save();
+        }
         return res.status(400).json({
           success: false,
-          message: `Payment not successful (status: ${txData.status})`,
+          message:
+            txData.gateway_response ||
+            `Payment not successful (status: ${txData.status})`,
+          data: {
+            kind: "gift-card",
+            giftCardId: giftCard._id,
+            reference,
+            paymentStatus: txData.status,
+            gatewayResponse: txData.gateway_response || "",
+            channel: txData.channel || "",
+            amount: giftCard.amount,
+            currency: giftCard.currency || "NGN",
+          },
         });
       }
 
@@ -522,6 +573,22 @@ router.post("/webhook", async (req, res) => {
             reference: ref,
             req,
           });
+        }
+      }
+    } else if (event?.event === "charge.failed" && event?.data?.reference) {
+      const ref = event.data.reference;
+      const order = await Order.findOne({
+        $or: [{ paystackReference: ref }, { transactionRef: ref }],
+      });
+      if (order && order.paymentStatus !== "completed") {
+        order.paymentStatus = "failed";
+        order.updated = new Date();
+        await order.save();
+      } else {
+        const giftCard = await GiftCard.findOne({ paystackReference: ref });
+        if (giftCard && giftCard.paymentStatus !== "completed") {
+          giftCard.paymentStatus = "failed";
+          await giftCard.save();
         }
       }
     }

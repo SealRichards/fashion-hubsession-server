@@ -6,6 +6,7 @@ const Product = require("../../models/productModel");
 const DeliveryFee = require("../../models/deliveryFeeModel");
 const Discount = require("../../models/discountModel");
 const Order = require("../../models/orderModel");
+const Activity = require("../../models/activityModel");
 const { connectTestDB, clearTestDB, closeTestDB } = require("../helpers/db");
 const {
   createMockIo,
@@ -140,6 +141,67 @@ describe("Orders & Paystack Payment Routes", () => {
     expect(confirmedOrder.paymentStatus).toBe("completed");
     expect(confirmedOrder.status).toBe("Payment Confirmed");
     expect(confirmedOrder.paidAmount).toBe(50000);
+  });
+
+  it("requires cancellation reason, restores stock, refunds paid order, and logs ORDER_REFUNDED activity", async () => {
+    const { user } = await createUserWithToken();
+    const { user: admin, token: adminToken } = await createAdminWithToken();
+    const product = await Product.create({
+      productName: "Adire Velvet Tote",
+      productType: "bags",
+      description: "Handcrafted velvet tote",
+      price: 45000,
+      quantity: 4,
+      sold: 2,
+      sku: "ADIRE-TOT-01",
+    });
+
+    const order = await Order.create({
+      products: [
+        {
+          _id: product._id,
+          productName: product.productName,
+          productType: product.productType,
+          price: 45000,
+          quantity: 1,
+        },
+      ],
+      amount: 45000,
+      paidAmount: 45000,
+      currency: "NGN",
+      email: user.email,
+      user: user._id,
+      paymentMethod: "paystack",
+      paymentStatus: "completed",
+      status: "Payment Confirmed",
+    });
+
+    const missingReasonRes = await request(app)
+      .put(`/api/order/admin/update-order-status/${order._id}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "Cancelled", refund: true });
+    expect(missingReasonRes.status).toBe(400);
+
+    const cancelRes = await request(app)
+      .put(`/api/order/admin/update-order-status/${order._id}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        status: "Cancelled",
+        refund: true,
+        cancelReason: "Client requested cancellation",
+      });
+
+    expect(cancelRes.status).toBe(200);
+    expect(cancelRes.body.data.status).toBe("Cancelled");
+    expect(cancelRes.body.data.paymentStatus).toBe("refunded");
+
+    const updatedProduct = await Product.findById(product._id);
+    expect(updatedProduct.quantity).toBe(5);
+    expect(updatedProduct.sold).toBe(1);
+
+    const activity = await Activity.findOne({ action: "ORDER_REFUNDED" });
+    expect(activity).not.toBeNull();
+    expect(activity.user.toString()).toBe(admin._id.toString());
   });
 });
 
